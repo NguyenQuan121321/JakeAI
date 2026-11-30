@@ -24,7 +24,7 @@ Pillow==13.0.0
 pypdf==6.21.2
 
 # HTTP Client
-httpx==0.28.1
+httpx==0.29.0
 
 # Optimization & Tokenization
 tiktoken==0.14.0
