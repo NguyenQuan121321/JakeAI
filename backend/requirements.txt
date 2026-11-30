@@ -15,13 +15,13 @@ pyjwt[crypto]==2.15.0
 cryptography==50.0.1
 
 # State, Caching & Vector Store
-redis[hiredis]==8.1.0
-qdrant-client==1.19.0
+redis[hiredis]==8.2.0
+qdrant-client==1.20.0
 # Versioned metadata-only compatibility release; provenance/advisory gate is mandatory.
 --find-links ./vendor
-fastembed==0.8.0+jakeai.1
+fastembed==0.9.1
 Pillow==13.0.0
-pypdf==6.21.2
+pypdf==7.2.0
 
 # HTTP Client
 httpx==0.28.1
