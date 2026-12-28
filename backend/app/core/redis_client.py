@@ -17,6 +17,7 @@ own short-lived clients and intentionally do not use this module.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import Any
 
 from app.core.config import get_settings
@@ -37,6 +38,9 @@ def is_client_bound_to_current_loop(client: Any) -> bool:
     """
     try:
         current_loop = asyncio.get_running_loop()
+        bound_loop = getattr(client, "_jakeai_bound_loop", None)
+        if isinstance(bound_loop, asyncio.AbstractEventLoop):
+            return bound_loop is current_loop and not bound_loop.is_closed()
         pool = getattr(client, "connection_pool", None)
         client_loop = (
             getattr(pool, "_loop", None)
@@ -72,6 +76,8 @@ async def acquire_redis_client(
             socket_timeout=socket_timeout,
         )
         await client.ping()
+        with contextlib.suppress(Exception):
+            client._jakeai_bound_loop = asyncio.get_running_loop()
         return client
     except Exception:
         return None

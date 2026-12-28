@@ -19,7 +19,11 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
-from app.core.redis_client import acquire_redis_client
+from app.core.redis_client import (
+    acquire_redis_client,
+    is_client_bound_to_current_loop,
+    is_mock_redis_client,
+)
 from app.rag.ingestion import (  # noqa: TC001
     DocumentIngestRequest,
     DocumentIngestResponse,
@@ -87,7 +91,12 @@ class IngestionTaskManager:
     async def _get_redis(self) -> Any | None:
         """Lazily initialize Redis connection with fast ping check and cooldown."""
         if self.redis_client is not None:
-            return self.redis_client
+            if is_mock_redis_client(self.redis_client):
+                return self.redis_client
+            if not is_client_bound_to_current_loop(self.redis_client):
+                self.redis_client = None
+            else:
+                return self.redis_client
         now = time.time()
         if not self._redis_available and now < self._redis_retry_after:
             return None

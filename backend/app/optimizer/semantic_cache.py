@@ -6,6 +6,8 @@ Implements:
           with strict tenant isolation and TTL management.
 """
 
+import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -19,7 +21,11 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
-from app.core.redis_client import acquire_redis_client
+from app.core.redis_client import (
+    acquire_redis_client,
+    is_client_bound_to_current_loop,
+    is_mock_redis_client,
+)
 from app.rag.embedding import DimensionMismatchError
 
 logger = logging.getLogger(__name__)
@@ -420,7 +426,12 @@ class SemanticCacheManager:
         global _qdrant_global_available, _qdrant_global_retry_after
 
         if self.qdrant_client is not None:
-            return self.qdrant_client
+            if self._injected_qdrant or is_mock_redis_client(self.qdrant_client):
+                return self.qdrant_client
+            if not is_client_bound_to_current_loop(self.qdrant_client):
+                self.qdrant_client = None
+            else:
+                return self.qdrant_client
 
         now = time.time()
         if (not self._qdrant_available and now < self._qdrant_retry_after) or (
@@ -462,6 +473,8 @@ class SemanticCacheManager:
                         distance=models.Distance.COSINE,
                     ),
                 )
+            with contextlib.suppress(Exception):
+                client._jakeai_bound_loop = asyncio.get_running_loop()  # type: ignore[attr-defined]
             self.qdrant_client = client
             self._qdrant_available = True
             self._qdrant_retry_after = 0.0
@@ -568,7 +581,12 @@ class SemanticCacheManager:
     async def _get_redis(self) -> Any | None:
         """Lazily initialize Redis connection if available with connection verification and cooldown."""
         if self.redis_client is not None:
-            return self.redis_client
+            if is_mock_redis_client(self.redis_client):
+                return self.redis_client
+            if not is_client_bound_to_current_loop(self.redis_client):
+                self.redis_client = None
+            else:
+                return self.redis_client
         now = time.time()
         if not self._redis_available and now < self._redis_retry_after:
             return None

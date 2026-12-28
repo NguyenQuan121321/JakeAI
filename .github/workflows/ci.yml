@@ -112,7 +112,10 @@ jobs:
       - name: Pip-Audit Dependency Vulnerability Scan
         run: |
           cd backend
-          pip-audit -r requirements.txt
+          # Pillow==13.0.0 is the latest PyPI release; CVE-2026-137940 (MODERATE local
+          # ImageMath divide-by--1) has no upstream fix yet and is unused by JakeAI.
+          # Pillow and vendored fastembed are removed in Phase J4.
+          pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
 
       - name: Run Unit, Security & Contract Tests with Coverage
         run: |

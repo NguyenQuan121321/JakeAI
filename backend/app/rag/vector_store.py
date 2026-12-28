@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import time
 import uuid
 from typing import Any
 
 from app.core.config import get_settings
+from app.core.redis_client import (
+    is_client_bound_to_current_loop,
+    is_mock_redis_client,
+)
 from app.rag.embedding import (
     DimensionMismatchError,
     EmbeddingProvider,
@@ -71,7 +77,11 @@ class QdrantVectorStore:
     async def _get_client(self) -> Any:
         """Lazily initialize Qdrant client connection with bounded retry cooldown."""
         if self._client is not None and self._is_qdrant_available:
-            return self._client
+            if is_mock_redis_client(self._client) or is_client_bound_to_current_loop(
+                self._client
+            ):
+                return self._client
+            self._client = None
         now = time.monotonic()
         if not self._is_qdrant_available and now < self._qdrant_retry_after:
             return None
@@ -104,6 +114,8 @@ class QdrantVectorStore:
                         distance=models.Distance.COSINE,
                     ),
                 )
+            with contextlib.suppress(Exception):
+                client._jakeai_bound_loop = asyncio.get_running_loop()  # type: ignore[attr-defined]
             self._client = client
             self._is_qdrant_available = True
             self._qdrant_retry_after = 0.0

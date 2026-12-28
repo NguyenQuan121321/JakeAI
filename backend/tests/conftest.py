@@ -42,12 +42,37 @@ def component_decision_store(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def reset_default_rate_limiter():
-    """Clear in-memory rate-limit buckets between tests to prevent cross-test coupling."""
+    """Reset rate-limit buckets and stale Redis handles between tests."""
+    from app.core.config import get_settings
     from app.core.rate_limiter import default_rate_limiter
 
-    default_rate_limiter._memory_store.clear()
+    def _reset_local() -> None:
+        default_rate_limiter._memory_store.clear()
+        default_rate_limiter._redis_client = None
+        default_rate_limiter._redis_retry_after = 0.0
+
+    _reset_local()
+    default_rate_limiter.last_backend = "memory"
     yield
-    default_rate_limiter._memory_store.clear()
+    used_redis = default_rate_limiter.last_backend == "redis"
+    _reset_local()
+    if used_redis:
+        import redis as sync_redis
+
+        client = sync_redis.Redis.from_url(
+            get_settings().REDIS_URL,
+            socket_connect_timeout=0.2,
+            socket_timeout=0.2,
+        )
+        try:
+            keys = list(client.scan_iter("ratelimit:*"))
+            if keys:
+                client.delete(*keys)
+        except (sync_redis.RedisError, OSError):
+            pass
+        finally:
+            client.close()
+    default_rate_limiter.last_backend = "memory"
 
 
 @pytest.fixture(autouse=True)

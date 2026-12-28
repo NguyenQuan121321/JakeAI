@@ -100,3 +100,28 @@ async def test_rate_limit_enforced_across_ai_routes(
     assert "retry-after" in resp.headers
     assert resp.headers.get("x-ratelimit-remaining") == "0"
     assert resp.headers.get("x-ratelimit-limit") == str(default_rate_limiter.capacity)
+
+
+async def test_get_redis_reacquires_when_cached_client_bound_to_other_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    limiter = TokenBucketRateLimiter(rate_per_minute=60, burst=5, enable_redis=True)
+
+    class StaleLoopClient:
+        def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+            self._jakeai_bound_loop = loop
+
+    other_loop = asyncio.new_event_loop()
+    other_loop.close()
+    stale = StaleLoopClient(other_loop)
+    fresh = StaleLoopClient(asyncio.get_running_loop())
+    limiter._redis_client = stale  # type: ignore[assignment]
+
+    acquire = AsyncMock(return_value=fresh)
+    monkeypatch.setattr("app.core.rate_limiter.acquire_redis_client", acquire)
+
+    client = await limiter._get_redis()
+    assert client is fresh
+    acquire.assert_awaited_once()

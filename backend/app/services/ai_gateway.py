@@ -28,7 +28,11 @@ from app.core.llm_provider import (
     call_upstream_llm,
     call_upstream_llm_detailed,
 )
-from app.core.redis_client import acquire_redis_client
+from app.core.redis_client import (
+    acquire_redis_client,
+    is_client_bound_to_current_loop,
+    is_mock_redis_client,
+)
 from app.finops.budget import FinOpsBudgetManager, QuotaReservation, get_budget_manager
 from app.finops.pricing import calculate_baseline_cost
 from app.finops.service import get_finops_service
@@ -131,10 +135,19 @@ class QuotaManager:
     async def _get_redis(self) -> Any | None:
         """Lazily initialize Redis connection with fast ping check and cooldown."""
         if self._redis_client is not None:
-            return self._redis_client
+            if is_mock_redis_client(self._redis_client):
+                return self._redis_client
+            if not is_client_bound_to_current_loop(self._redis_client):
+                self._redis_client = None
+            else:
+                return self._redis_client
         if self.redis_client is not None:
-            # Reuse the shared budget manager's already-connected text-mode client.
-            return self.redis_client
+            if is_mock_redis_client(
+                self.redis_client
+            ) or is_client_bound_to_current_loop(self.redis_client):
+                # Reuse the shared budget manager's already-connected text-mode client.
+                return self.redis_client
+            self.redis_client = None
         now = time.time()
         if not self._redis_available and now < self._redis_retry_after:
             return None

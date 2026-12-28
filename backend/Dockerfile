@@ -33,7 +33,7 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/install/bin:${PATH}" \
-    PYTHONPATH="/app:${PYTHONPATH}"
+    PYTHONPATH="/app"
 
 # Install curl for container health check; upgrade OS packages so Debian
 # point-release security fixes (base-image CVE drift) are applied at build time.

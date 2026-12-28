@@ -92,17 +92,24 @@ class TestArchitectureInvariants:
         # Tools are discovered and filtered strictly via ToolRegistry
         analyst_tools = registry.discover(
             user_roles=["analyst"],
-            user_permissions=["finnapigo:read"],
+            user_permissions=["files:read", "agent:read_files"],
         )
         tool_names = [t.name for t in analyst_tools]
-        assert "get_account_balance" in tool_names
+        assert "read_file" in tool_names
+        assert "calculator" in tool_names
+        assert "system_time" in tool_names
+        assert "get_account_balance" not in tool_names
+        assert "list_transactions" not in tool_names
+        assert "get_tenant_limits" not in tool_names
+        assert "terminal_exec" not in tool_names
 
-        # Unauthorized user cannot discover privileged banking tools
+        # Unauthorized user cannot discover permission-gated tools
         unprivileged_tools = registry.discover(
             user_roles=["guest"],
             user_permissions=[],
         )
         unpriv_names = [t.name for t in unprivileged_tools]
+        assert "read_file" not in unpriv_names
         assert "get_account_balance" not in unpriv_names
         assert "list_transactions" not in unpriv_names
 

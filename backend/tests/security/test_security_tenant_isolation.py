@@ -374,11 +374,27 @@ async def test_tenant_isolation_byok_keys_crud_and_masking() -> None:
         )
         assert b_val.status_code == 404
 
-        # 3. Tenant B lists keys -> no visible records or foreign-slot existence.
+        # 3. Tenant B lists keys -> no configured records or foreign-slot leakage.
         b_list = await client.get("/api/v1/byok/keys", headers=headers_b)
         assert b_list.status_code == 200
-        assert b_list.json()["keys"] == []
+        b_keys = b_list.json()["keys"]
+        assert b_keys
+        for item in b_keys:
+            assert item["configured"] is False
+            assert item["status"] == "unconfigured"
+            assert item["masked_key"] is None
         assert secret_key_val not in b_list.text
+
+        # 3b. A read-only caller in Tenant B sees no slots at all (owner-scoped).
+        headers_b_reader = _make_auth_headers(
+            tenant_id="tenant-byok-beta",
+            user_id="user-beta-reader",
+            permissions=["byok:read"],
+        )
+        b_reader_list = await client.get("/api/v1/byok/keys", headers=headers_b_reader)
+        assert b_reader_list.status_code == 200
+        assert b_reader_list.json()["keys"] == []
+        assert secret_key_val not in b_reader_list.text
 
         # 4. Tenant B attempts to rotate Tenant A's key -> 400 or 404 (no existing key)
         b_rotate = await client.post(

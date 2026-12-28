@@ -18,7 +18,11 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.core.redis_client import acquire_redis_client, is_mock_redis_client
+from app.core.redis_client import (
+    acquire_redis_client,
+    is_client_bound_to_current_loop,
+    is_mock_redis_client,
+)
 from app.finops.models import TenantBudget
 
 logger = logging.getLogger(__name__)
@@ -109,7 +113,12 @@ class FinOpsBudgetManager:
     async def _get_redis(self) -> Any | None:
         """Lazily initialize Redis connection with bounded retry cooldown."""
         if self.redis_client is not None:
-            return self.redis_client
+            if is_mock_redis_client(self.redis_client):
+                return self.redis_client
+            if not is_client_bound_to_current_loop(self.redis_client):
+                self.redis_client = None
+            else:
+                return self.redis_client
         now = time.monotonic()
         if not self._redis_available and now < self._redis_retry_after:
             return None

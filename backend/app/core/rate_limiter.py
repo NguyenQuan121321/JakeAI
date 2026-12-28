@@ -8,7 +8,11 @@ import redis.asyncio as aioredis
 from fastapi import Depends, HTTPException, Request, status
 
 from app.core.context import TenantContext
-from app.core.redis_client import acquire_redis_client
+from app.core.redis_client import (
+    acquire_redis_client,
+    is_client_bound_to_current_loop,
+    is_mock_redis_client,
+)
 from app.core.security import get_current_tenant
 
 logger = logging.getLogger(__name__)
@@ -68,6 +72,14 @@ class TokenBucketRateLimiter:
         """Lazily initialize Redis async connection with connection failure backoff."""
         if not self.enable_redis:
             return None
+
+        if self._redis_client is not None:
+            if is_mock_redis_client(self._redis_client):
+                return self._redis_client
+            if not is_client_bound_to_current_loop(self._redis_client):
+                self._redis_client = None
+            else:
+                return self._redis_client
 
         now = time.time()
         if self._redis_client is None:
