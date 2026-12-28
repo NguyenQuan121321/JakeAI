@@ -174,10 +174,8 @@ KNOWN_DEPENDENCIES: dict[str, dict[str, Any]] = {
             "Execution Engine Adapter",
         ],
         "critical_test_paths": [
-            "tests/unit/test_execution_engine_and_adapters.py",
-            "tests/unit/test_multi_agent.py",
+            "tests/unit/test_orchestrator.py",
             "tests/integration/test_agent_platform.py",
-            "tests/integration/test_resume_bridge.py",
             "tests/evals/test_eval_agent_automation.py",
         ],
     },
@@ -186,8 +184,7 @@ KNOWN_DEPENDENCIES: dict[str, dict[str, Any]] = {
         "is_direct": False,
         "affected_subsystems": ["Durable Checkpointer Protocol", "State Serialization"],
         "critical_test_paths": [
-            "tests/unit/test_durable_checkpointing.py",
-            "tests/integration/test_resume_bridge.py",
+            "tests/unit/test_orchestrator.py",
         ],
     },
     "langgraph-prebuilt": {

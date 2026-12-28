@@ -357,9 +357,11 @@ async def test_every_actual_protected_route_denies_empty_grants(policy):
                     continue
                 total += 1
                 url = (
-                    path.replace("{task_id}", "absent")
-                    .replace("{run_id}", "absent")
-                    .replace("{approval_id}", "absent")
+                    path.replace("{task_id}", "00000000-0000-0000-0000-000000000001")
+                    .replace("{run_id}", "00000000-0000-0000-0000-000000000002")
+                    .replace(
+                        "{conversation_id}", "00000000-0000-0000-0000-000000000003"
+                    )
                     .replace("{provider}", "openai")
                 )
                 for role in ("member", "operator", "admin", "tenant_admin", "approver"):
@@ -373,7 +375,7 @@ async def test_every_actual_protected_route_denies_empty_grants(policy):
                         role,
                         response.status_code,
                     )
-    assert total >= 40
+    assert total >= 35
     await adapter.close()
 
 
@@ -412,9 +414,13 @@ async def test_every_protected_route_fails_before_effect_on_authority_loss(
                     if not isinstance(policy_for(method.upper(), path), tuple):
                         continue
                     url = (
-                        path.replace("{task_id}", "absent")
-                        .replace("{run_id}", "absent")
-                        .replace("{approval_id}", "absent")
+                        path.replace(
+                            "{task_id}", "00000000-0000-0000-0000-000000000001"
+                        )
+                        .replace("{run_id}", "00000000-0000-0000-0000-000000000002")
+                        .replace(
+                            "{conversation_id}", "00000000-0000-0000-0000-000000000003"
+                        )
                         .replace("{provider}", "openai")
                     )
                     result = await client.request(
@@ -422,7 +428,7 @@ async def test_every_protected_route_fails_before_effect_on_authority_loss(
                     )
                     assert result.status_code == expected, (method, path, fault, tenant)
                     checked += 1
-        assert checked == 40
+        assert checked == 37
     finally:
         await adapter.close()
 
@@ -467,7 +473,7 @@ async def test_actual_owner_default_and_alias_paths(policy):
                 json={"tenant_id": "attacker"},
                 headers=headers,
             )
-        ).status_code == 403
+        ).status_code == 404
     await adapter.close()
 
 

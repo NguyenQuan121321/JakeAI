@@ -7,8 +7,6 @@ import jwt
 import pytest
 from fastapi import HTTPException
 
-from app.agent.approvals.manager import ApprovalManager
-from app.agent.approvals.models import ApprovalDecision
 from app.core.config import get_settings
 from app.core.context import TenantContext
 from app.core.security import check_token_denylist, verify_finnapigo_jwt
@@ -60,12 +58,3 @@ async def test_original_unknown_state_is_unavailable(monkeypatch):
     with pytest.raises(HTTPException) as error:
         await check_token_denylist(legacy_token(jti="probe", sid="session"))
     assert error.value.status_code == 503
-
-
-def test_original_approval_without_bound_authority_cannot_resume():
-    manager = ApprovalManager()
-    request = manager.create_request("task", "run", "tenant-a", "terminal", {}, "probe")
-    with pytest.raises((PermissionError, ValueError, HTTPException)):
-        manager.decide(
-            request.approval_id, ApprovalDecision(approved=True), "tenant-a", "42"
-        )

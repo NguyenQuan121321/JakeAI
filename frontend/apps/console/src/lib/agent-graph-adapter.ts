@@ -552,7 +552,7 @@ export function planToGraph(
       description: "Final verified response payload",
       outputs: runState?.final_output,
       error: runState?.error,
-      citations: (runState?.metadata?.citations as unknown as CanvasNode["data"]["citations"]) || [],
+      citations: [],
     },
   });
 

@@ -170,7 +170,7 @@
           "Chat"
         ],
         "summary": "Real-time Chat SSE Stream",
-        "description": "Stream real-time multi-agent responses via Server-Sent Events (SSE).",
+        "description": "Stream real-time responses from the Canonical AI Orchestrator via Server-Sent Events (SSE), persisting turns to PostgreSQL.",
         "operationId": "chat_stream_endpoint_api_v1_chat_stream_post",
         "requestBody": {
           "content": {
@@ -205,6 +205,176 @@
             "FinnApiGoAuth": []
           }
         ]
+      }
+    },
+    "/api/v1/conversations": {
+      "get": {
+        "tags": [
+          "Conversations"
+        ],
+        "summary": "List Conversations",
+        "description": "List conversations owned by the calling user ordered by updated_at DESC.",
+        "operationId": "list_conversations_api_v1_conversations_get",
+        "security": [
+          {
+            "FinnApiGoAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/conversations/{conversation_id}/messages": {
+      "get": {
+        "tags": [
+          "Conversations"
+        ],
+        "summary": "Get Conversation Messages",
+        "description": "Load chronological messages for an owned conversation thread.",
+        "operationId": "get_conversation_messages_api_v1_conversations__conversation_id__messages_get",
+        "security": [
+          {
+            "FinnApiGoAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversation Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationMessagesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/conversations/{conversation_id}": {
+      "delete": {
+        "tags": [
+          "Conversations"
+        ],
+        "summary": "Delete Conversation",
+        "description": "Delete an owned conversation thread (cascading messages).",
+        "operationId": "delete_conversation_api_v1_conversations__conversation_id__delete",
+        "security": [
+          {
+            "FinnApiGoAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteConversationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/rag/ingest": {
@@ -1218,103 +1388,13 @@
         }
       }
     },
-    "/api/v1/coding/tool-result": {
-      "post": {
-        "tags": [
-          "Coding Agent & Tool Bridge"
-        ],
-        "summary": "Submit Tool Result",
-        "description": "Submit local developer workstation tool execution outcome and resume agent workflow.",
-        "operationId": "submit_tool_result_api_v1_coding_tool_result_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ToolResultSubmission"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResumedExecutionResult"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "FinnApiGoAuth": []
-          }
-        ]
-      }
-    },
-    "/api/v1/coding/resume": {
-      "post": {
-        "tags": [
-          "Coding Agent & Tool Bridge",
-          "Internal Coding Bridge"
-        ],
-        "summary": "Internal Resume Endpoint",
-        "description": "Internal perimeter resume bridge invoked by FinnApiGo with Invariant 4 authentication.",
-        "operationId": "internal_resume_endpoint_api_v1_coding_resume_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/InternalResumeSubmission"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResumedExecutionResult"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/agent/tasks": {
       "post": {
         "tags": [
           "JakeAI-Agent Platform"
         ],
         "summary": "Create Task",
-        "description": "Create a new Agent Task within the authenticated tenant boundary.",
+        "description": "Create a durable task/run record strictly scoped to tenant and owner.",
         "operationId": "create_task_api_v1_agent_tasks_post",
         "requestBody": {
           "content": {
@@ -1332,7 +1412,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TaskState"
+                  "$ref": "#/components/schemas/TaskSummary"
                 }
               }
             }
@@ -1355,13 +1435,91 @@
         ]
       }
     },
+    "/api/v1/agent/runs": {
+      "get": {
+        "tags": [
+          "JakeAI-Agent Platform"
+        ],
+        "summary": "List Runs",
+        "description": "List durable agent runs owned by the authenticated user (paginated).",
+        "operationId": "list_runs_api_v1_agent_runs_get",
+        "security": [
+          {
+            "FinnApiGoAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RunStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/tasks/{task_id}": {
       "get": {
         "tags": [
           "JakeAI-Agent Platform"
         ],
         "summary": "Get Task",
-        "description": "Retrieve an existing Agent Task by identifier.",
+        "description": "Retrieve a durable task strictly owned by caller and tenant.",
         "operationId": "get_task_api_v1_agent_tasks__task_id__get",
         "security": [
           {
@@ -1385,7 +1543,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TaskState"
+                  "$ref": "#/components/schemas/TaskSummary"
                 }
               }
             }
@@ -1409,7 +1567,7 @@
           "JakeAI-Agent Platform"
         ],
         "summary": "Start Run",
-        "description": "Create and start an execution run for a task.",
+        "description": "Execute a task via the single Canonical AI Orchestrator.",
         "operationId": "start_run_api_v1_agent_tasks__task_id__runs_post",
         "security": [
           {
@@ -1443,7 +1601,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RunState"
+                  "$ref": "#/components/schemas/RunSummary"
                 }
               }
             }
@@ -1467,7 +1625,7 @@
           "JakeAI-Agent Platform"
         ],
         "summary": "Get Run",
-        "description": "Retrieve run execution status, current iteration, and step history.",
+        "description": "Retrieve run status, token/cost totals, and persisted step traces from SQL.",
         "operationId": "get_run_api_v1_agent_tasks__task_id__runs__run_id__get",
         "security": [
           {
@@ -1500,7 +1658,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RunState"
+                  "$ref": "#/components/schemas/RunSummary"
                 }
               }
             }
@@ -1524,7 +1682,7 @@
           "JakeAI-Agent Platform"
         ],
         "summary": "Stream Run Events",
-        "description": "Stream real-time Server-Sent Events (SSE) for an active agent run.",
+        "description": "Stream live SSE events or replay persisted agent_run_steps when terminal.",
         "operationId": "stream_run_events_api_v1_agent_tasks__task_id__runs__run_id__events_get",
         "security": [
           {
@@ -1553,7 +1711,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Real-time Server-Sent Events stream of agent execution progress",
+            "description": "Real-time or replayed SSE stream of orchestrator events",
             "content": {
               "text/event-stream": {}
             }
@@ -1577,7 +1735,7 @@
           "JakeAI-Agent Platform"
         ],
         "summary": "Cancel Run",
-        "description": "Cooperatively cancel an in-flight execution run.",
+        "description": "Cooperatively cancel an in-flight run (sets cancel_requested in SQL).",
         "operationId": "cancel_run_api_v1_agent_tasks__task_id__runs__run_id__cancel_post",
         "security": [
           {
@@ -1610,7 +1768,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RunState"
+                  "$ref": "#/components/schemas/RunSummary"
                 }
               }
             }
@@ -1626,140 +1784,6 @@
             }
           }
         }
-      }
-    },
-    "/api/v1/agent/tasks/{task_id}/runs/{run_id}/approvals/{approval_id}": {
-      "post": {
-        "tags": [
-          "JakeAI-Agent Platform"
-        ],
-        "summary": "Decide Approval",
-        "description": "Approve or reject a pending dangerous action approval gate.",
-        "operationId": "decide_approval_api_v1_agent_tasks__task_id__runs__run_id__approvals__approval_id__post",
-        "security": [
-          {
-            "FinnApiGoAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Task Id"
-            }
-          },
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Run Id"
-            }
-          },
-          {
-            "name": "approval_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Approval Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApprovalDecision"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApprovalRequest"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/agent/approvals/pending": {
-      "get": {
-        "tags": [
-          "JakeAI-Agent Platform"
-        ],
-        "summary": "List Pending Approvals",
-        "description": "List all pending dangerous action approval requests for the calling tenant.",
-        "operationId": "list_pending_approvals_api_v1_agent_approvals_pending_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/ApprovalRequest"
-                  },
-                  "type": "array",
-                  "title": "Response List Pending Approvals Api V1 Agent Approvals Pending Get"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "FinnApiGoAuth": []
-          }
-        ]
-      }
-    },
-    "/api/v1/agent/metrics": {
-      "get": {
-        "tags": [
-          "JakeAI-Agent Platform"
-        ],
-        "summary": "Get Agent Metrics",
-        "description": "Retrieve runtime telemetry snapshot for the agent platform.",
-        "operationId": "get_agent_metrics_api_v1_agent_metrics_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AgentMetricsSnapshot"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "FinnApiGoAuth": []
-          }
-        ]
       }
     },
     "/v1/chat/completions": {
@@ -1908,181 +1932,10 @@
           }
         ]
       }
-    },
-    "/internal/v1/coding/tool-result": {
-      "post": {
-        "tags": [
-          "Internal Coding Bridge"
-        ],
-        "summary": "Submit Tool Result",
-        "description": "Submit local developer workstation tool execution outcome and resume agent workflow.",
-        "operationId": "submit_tool_result_internal_v1_coding_tool_result_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ToolResultSubmission"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResumedExecutionResult"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "FinnApiGoAuth": []
-          }
-        ]
-      }
-    },
-    "/internal/v1/coding/resume": {
-      "post": {
-        "tags": [
-          "Internal Coding Bridge",
-          "Internal Coding Bridge"
-        ],
-        "summary": "Internal Resume Endpoint",
-        "description": "Internal perimeter resume bridge invoked by FinnApiGo with Invariant 4 authentication.",
-        "operationId": "internal_resume_endpoint_internal_v1_coding_resume_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/InternalResumeSubmission"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResumedExecutionResult"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
     }
   },
   "components": {
     "schemas": {
-      "AgentMetricsSnapshot": {
-        "properties": {
-          "tasks_created": {
-            "type": "integer",
-            "title": "Tasks Created",
-            "default": 0
-          },
-          "runs_started": {
-            "type": "integer",
-            "title": "Runs Started",
-            "default": 0
-          },
-          "runs_completed": {
-            "type": "integer",
-            "title": "Runs Completed",
-            "default": 0
-          },
-          "runs_failed": {
-            "type": "integer",
-            "title": "Runs Failed",
-            "default": 0
-          },
-          "runs_cancelled": {
-            "type": "integer",
-            "title": "Runs Cancelled",
-            "default": 0
-          },
-          "approvals_requested": {
-            "type": "integer",
-            "title": "Approvals Requested",
-            "default": 0
-          },
-          "approvals_approved": {
-            "type": "integer",
-            "title": "Approvals Approved",
-            "default": 0
-          },
-          "approvals_rejected": {
-            "type": "integer",
-            "title": "Approvals Rejected",
-            "default": 0
-          },
-          "steps_executed": {
-            "type": "integer",
-            "title": "Steps Executed",
-            "default": 0
-          },
-          "tool_calls_total": {
-            "type": "integer",
-            "title": "Tool Calls Total",
-            "default": 0
-          },
-          "tokens_consumed": {
-            "type": "integer",
-            "title": "Tokens Consumed",
-            "default": 0
-          },
-          "total_cost_usd": {
-            "type": "number",
-            "title": "Total Cost Usd",
-            "default": 0.0
-          },
-          "tool_calls_by_tool": {
-            "additionalProperties": {
-              "type": "integer"
-            },
-            "type": "object",
-            "title": "Tool Calls By Tool"
-          },
-          "runs_by_backend": {
-            "additionalProperties": {
-              "type": "integer"
-            },
-            "type": "object",
-            "title": "Runs By Backend"
-          }
-        },
-        "type": "object",
-        "title": "AgentMetricsSnapshot",
-        "description": "Point-in-time metrics summary for the Agent subsystem."
-      },
       "AnalyticsDashboard": {
         "properties": {
           "tenant_id": {
@@ -2173,141 +2026,6 @@
         ],
         "title": "AnalyticsDashboard",
         "description": "Real PostgreSQL-backed operational telemetry dashboard."
-      },
-      "ApprovalDecision": {
-        "properties": {
-          "approved": {
-            "type": "boolean",
-            "title": "Approved",
-            "description": "Whether the dangerous action is approved to proceed"
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason",
-            "description": "Optional explanation or rejection rationale"
-          }
-        },
-        "type": "object",
-        "required": [
-          "approved"
-        ],
-        "title": "ApprovalDecision",
-        "description": "Payload submitted by authorized human user to resolve an approval gate."
-      },
-      "ApprovalRequest": {
-        "properties": {
-          "approval_id": {
-            "type": "string",
-            "title": "Approval Id",
-            "description": "Unique approval identifier"
-          },
-          "task_id": {
-            "type": "string",
-            "title": "Task Id",
-            "description": "Target task identifier"
-          },
-          "run_id": {
-            "type": "string",
-            "title": "Run Id",
-            "description": "Target execution run identifier"
-          },
-          "tenant_id": {
-            "type": "string",
-            "title": "Tenant Id",
-            "description": "Tenant boundary identifier"
-          },
-          "tool_name": {
-            "type": "string",
-            "title": "Tool Name",
-            "description": "Dangerous tool pending execution"
-          },
-          "tool_args": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Tool Args",
-            "description": "Proposed tool arguments"
-          },
-          "risk_level": {
-            "type": "string",
-            "title": "Risk Level",
-            "description": "Tool risk classification",
-            "default": "dangerous"
-          },
-          "reason": {
-            "type": "string",
-            "title": "Reason",
-            "description": "Explanation of why approval is required"
-          },
-          "status": {
-            "$ref": "#/components/schemas/ApprovalStatus",
-            "default": "pending"
-          },
-          "created_at": {
-            "type": "number",
-            "title": "Created At"
-          },
-          "decided_at": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Decided At"
-          },
-          "decided_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Decided By"
-          },
-          "rejection_reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Rejection Reason"
-          }
-        },
-        "type": "object",
-        "required": [
-          "approval_id",
-          "task_id",
-          "run_id",
-          "tenant_id",
-          "tool_name",
-          "reason"
-        ],
-        "title": "ApprovalRequest",
-        "description": "Server-persisted approval gate record."
-      },
-      "ApprovalStatus": {
-        "type": "string",
-        "enum": [
-          "pending",
-          "approved",
-          "rejected"
-        ],
-        "title": "ApprovalStatus",
-        "description": "Status of a dangerous action approval request."
       },
       "BYOKKeyResponse": {
         "properties": {
@@ -2701,7 +2419,7 @@
             "type": "string",
             "maxLength": 8000,
             "title": "Prompt",
-            "description": "User question or financial prompt",
+            "description": "User question or instruction",
             "default": ""
           },
           "query": {
@@ -2715,7 +2433,7 @@
               }
             ],
             "title": "Query",
-            "description": "Alias for prompt used by frontend widget"
+            "description": "Alias for prompt"
           },
           "conversation_id": {
             "anyOf": [
@@ -2730,6 +2448,15 @@
             "title": "Conversation Id",
             "description": "Optional conversation thread ID"
           },
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Messages",
+            "description": "Optional prior conversation turns"
+          },
           "parameters": {
             "additionalProperties": true,
             "type": "object",
@@ -2739,7 +2466,7 @@
         },
         "type": "object",
         "title": "ChatStreamRequest",
-        "description": "Payload model for chat streaming requests supporting both prompt and query aliases."
+        "description": "Payload model for chat streaming requests supporting prompt and query aliases."
       },
       "Citation": {
         "properties": {
@@ -2792,13 +2519,122 @@
         "title": "Citation",
         "description": "Verifiable citation linking generated response claims to source passages."
       },
+      "ConversationItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "tenant_id": {
+            "type": "string",
+            "title": "Tenant Id"
+          },
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "tenant_id",
+          "user_id",
+          "title",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ConversationItem",
+        "description": "Public summary of one persistent conversation thread."
+      },
+      "ConversationListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit",
+            "default": 50
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "ConversationListResponse",
+        "description": "Paginated list of conversations owned by the authenticated user."
+      },
+      "ConversationMessagesResponse": {
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MessageItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversation_id"
+        ],
+        "title": "ConversationMessagesResponse",
+        "description": "Chronological messages for an owned conversation thread."
+      },
       "CreateRunRequest": {
         "properties": {
+          "max_steps": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Steps",
+            "description": "Maximum ReAct / tool steps (default 6, hard cap 10)"
+          },
           "max_iterations": {
             "anyOf": [
               {
                 "type": "integer",
-                "maximum": 50.0,
+                "maximum": 10.0,
                 "minimum": 1.0
               },
               {
@@ -2806,18 +2642,31 @@
               }
             ],
             "title": "Max Iterations",
-            "description": "Optional iteration ceiling"
+            "description": "Backward-compatible alias for max_steps"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "Optional model override for this run"
           },
           "async_execution": {
             "type": "boolean",
             "title": "Async Execution",
-            "description": "Whether to execute in background",
+            "description": "Whether to execute in the background",
             "default": true
           }
         },
         "type": "object",
         "title": "CreateRunRequest",
-        "description": "Payload to instantiate an execution run for an existing task."
+        "description": "Payload to start an orchestrator run for an existing task."
       },
       "CreateTaskRequest": {
         "properties": {
@@ -2828,11 +2677,50 @@
             "title": "Goal",
             "description": "Target objective or problem statement"
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "Optional short display title"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "Optional preferred model name"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id",
+            "description": "Optional linked conversation UUID"
+          },
           "metadata": {
             "additionalProperties": true,
             "type": "object",
             "title": "Metadata",
-            "description": "Arbitrary task context metadata"
+            "description": "Optional task metadata"
           }
         },
         "type": "object",
@@ -2840,7 +2728,26 @@
           "goal"
         ],
         "title": "CreateTaskRequest",
-        "description": "Payload to create a new autonomous agent task."
+        "description": "Payload to create a new durable orchestrator task/run record."
+      },
+      "DeleteConversationResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "deleted"
+          },
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversation_id"
+        ],
+        "title": "DeleteConversationResponse",
+        "description": "Confirmation payload after deleting an owned conversation."
       },
       "DocumentChunk": {
         "properties": {
@@ -3636,26 +3543,56 @@
         "title": "IngestionTaskStatus",
         "description": "Lifecycle status of an asynchronous document ingestion job."
       },
-      "InternalResumeSubmission": {
+      "MessageItem": {
         "properties": {
-          "call_id": {
+          "id": {
             "type": "string",
-            "maxLength": 128,
-            "minLength": 8,
-            "title": "Call Id"
+            "title": "Id"
           },
-          "tenant_id": {
+          "conversation_id": {
             "type": "string",
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Tenant Id"
+            "title": "Conversation Id"
           },
-          "result": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Result"
+          "role": {
+            "type": "string",
+            "title": "Role"
           },
-          "thread_id": {
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "citations_json": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citations Json"
+          },
+          "telemetry_json": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Telemetry Json"
+          },
+          "request_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -3664,30 +3601,23 @@
                 "type": "null"
               }
             ],
-            "title": "Thread Id"
+            "title": "Request Id"
           },
-          "conversation_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 128
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Conversation Id",
-            "description": "Optional conversation identifier"
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
           }
         },
         "type": "object",
         "required": [
-          "call_id",
-          "tenant_id",
-          "result"
+          "id",
+          "conversation_id",
+          "role",
+          "content",
+          "created_at"
         ],
-        "title": "InternalResumeSubmission",
-        "description": "Payload routed internally by FinnApiGo edge gateway."
+        "title": "MessageItem",
+        "description": "Public DTO for one persisted conversation message."
       },
       "MetricsSnapshot": {
         "properties": {
@@ -4273,91 +4203,70 @@
         "title": "ReconciliationStatus",
         "description": "Reconciliation state of an inference transaction."
       },
-      "ResumedExecutionResult": {
+      "RunListResponse": {
         "properties": {
-          "call_id": {
-            "type": "string",
-            "title": "Call Id"
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunSummary"
+            },
+            "type": "array",
+            "title": "Items"
           },
-          "status": {
-            "type": "string",
-            "title": "Status"
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0
           },
-          "resumed_at": {
-            "type": "number",
-            "title": "Resumed At"
+          "limit": {
+            "type": "integer",
+            "title": "Limit",
+            "default": 20
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "RunListResponse",
+        "description": "Paginated response for GET /api/v1/agent/runs."
+      },
+      "RunStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "completed",
+          "failed",
+          "cancelled"
+        ],
+        "title": "RunStatus",
+        "description": "Canonical lifecycle states matching agent_runs.status SQL CHECK constraint."
+      },
+      "RunSummary": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
           },
           "tenant_id": {
             "type": "string",
             "title": "Tenant Id"
           },
-          "message": {
+          "owner_user_id": {
             "type": "string",
-            "title": "Message"
-          },
-          "tool_acknowledged": {
-            "type": "boolean",
-            "title": "Tool Acknowledged"
-          },
-          "details": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Details"
-          }
-        },
-        "type": "object",
-        "required": [
-          "call_id",
-          "status",
-          "resumed_at",
-          "tenant_id",
-          "message",
-          "tool_acknowledged"
-        ],
-        "title": "ResumedExecutionResult",
-        "description": "Outcome of rehydrated execution after tool result processing."
-      },
-      "RunState": {
-        "properties": {
-          "run_id": {
-            "type": "string",
-            "title": "Run Id",
-            "description": "Unique execution run identifier"
-          },
-          "task_id": {
-            "type": "string",
-            "title": "Task Id",
-            "description": "Associated parent task identifier"
-          },
-          "tenant_id": {
-            "type": "string",
-            "title": "Tenant Id",
-            "description": "Tenant boundary identifier"
+            "title": "Owner User Id"
           },
           "user_id": {
             "type": "string",
-            "title": "User Id",
-            "description": "User ownership identifier"
+            "title": "User Id"
           },
-          "status": {
-            "$ref": "#/components/schemas/RunStatus",
-            "default": "created"
-          },
-          "roles": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Roles"
-          },
-          "permissions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Permissions"
-          },
-          "correlation_id": {
+          "conversation_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -4366,107 +4275,17 @@
                 "type": "null"
               }
             ],
-            "title": "Correlation Id"
+            "title": "Conversation Id"
           },
-          "current_iteration": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Current Iteration",
-            "default": 0
-          },
-          "current_step": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "string"
-              }
-            ],
-            "title": "Current Step",
-            "default": 0
-          },
-          "max_iterations": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Max Iterations",
-            "default": 10
-          },
-          "steps": {
-            "items": {
-              "$ref": "#/components/schemas/StepExecutionRecord"
-            },
-            "type": "array",
-            "title": "Steps"
-          },
-          "current_agent": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Current Agent"
-          },
-          "next_agent": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Agent"
+          "title": {
+            "type": "string",
+            "title": "Title"
           },
           "prompt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
             "title": "Prompt"
           },
-          "messages": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Messages"
-          },
-          "context": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Context"
-          },
-          "tool_calls": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "type": "array",
-            "title": "Tool Calls"
-          },
-          "tool_results": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "type": "array",
-            "title": "Tool Results"
-          },
-          "revision_count": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Revision Count",
-            "default": 0
-          },
-          "verification_verdict": {
+          "model": {
             "anyOf": [
               {
                 "type": "string"
@@ -4475,46 +4294,10 @@
                 "type": "null"
               }
             ],
-            "title": "Verification Verdict"
+            "title": "Model"
           },
-          "approval_state": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Approval State"
-          },
-          "pending_approval_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pending Approval Id"
-          },
-          "checkpoint_metadata": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Checkpoint Metadata"
-          },
-          "plan": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Plan"
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
           },
           "final_output": {
             "anyOf": [
@@ -4527,6 +4310,26 @@
             ],
             "title": "Final Output"
           },
+          "input_tokens": {
+            "type": "integer",
+            "title": "Input Tokens",
+            "default": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "title": "Output Tokens",
+            "default": 0
+          },
+          "tokens_consumed": {
+            "type": "integer",
+            "title": "Tokens Consumed",
+            "default": 0
+          },
+          "cost_usd": {
+            "type": "number",
+            "title": "Cost Usd",
+            "default": 0.0
+          },
           "error": {
             "anyOf": [
               {
@@ -4538,7 +4341,12 @@
             ],
             "title": "Error"
           },
-          "termination_reason": {
+          "cancel_requested": {
+            "type": "boolean",
+            "title": "Cancel Requested",
+            "default": false
+          },
+          "request_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -4547,39 +4355,29 @@
                 "type": "null"
               }
             ],
-            "title": "Termination Reason"
+            "title": "Request Id"
           },
-          "tokens_consumed": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Tokens Consumed",
-            "default": 0
-          },
-          "cost_usd": {
-            "type": "number",
-            "minimum": 0.0,
-            "title": "Cost Usd",
-            "default": 0.0
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/StepSummary"
+            },
+            "type": "array",
+            "title": "Steps"
           },
           "created_at": {
-            "type": "number",
+            "type": "string",
             "title": "Created At"
           },
           "completed_at": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Completed At"
-          },
-          "metadata": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Metadata"
           }
         },
         "type": "object",
@@ -4587,31 +4385,15 @@
           "run_id",
           "task_id",
           "tenant_id",
-          "user_id"
+          "owner_user_id",
+          "user_id",
+          "title",
+          "prompt",
+          "status",
+          "created_at"
         ],
-        "title": "RunState",
-        "description": "Persistent, unified, and checkpointable canonical runtime state of an Agent Run (TASK ORC-03)."
-      },
-      "RunStatus": {
-        "type": "string",
-        "enum": [
-          "created",
-          "planning",
-          "ready",
-          "running",
-          "executing",
-          "paused_approval",
-          "waiting_approval",
-          "verifying",
-          "replanning",
-          "completed",
-          "failed",
-          "cancelled",
-          "rejected",
-          "timeout"
-        ],
-        "title": "RunStatus",
-        "description": "Lifecycle states of an individual execution run for a task (Phase 3 Canonical State)."
+        "title": "RunSummary",
+        "description": "Public DTO representing one durable agent_runs row."
       },
       "SavingsAttribution": {
         "properties": {
@@ -4661,22 +4443,19 @@
         "title": "SavingsAttribution",
         "description": "Attribution breakdown of dollar savings per request.\n\nGuarantees no double-counting by strictly partitioning savings sources:\n- cache_hit_usd: Savings from JakeAI Tier 1 (exact Redis) or Tier 2 (semantic Qdrant)\n  avoiding upstream inference completely.\n- physical_reduction_usd: Savings from pre-inference token pruning, two-zone compilation,\n  or RAG context selection reducing input tokens sent to the provider.\n- provider_cache_usd: Savings from upstream prompt KV cache discounts (Anthropic/OpenAI/DeepSeek)\n  net of cache creation surcharges.\n- model_routing_usd: Savings when ModelRouter routes to a lower-cost model fulfilling the task\n  compared to the user's requested model.\n- avoided_retries_usd: Estimated cost avoided by circuit-breaker / failover avoidance."
       },
-      "StepExecutionRecord": {
+      "StepSummary": {
         "properties": {
-          "step_number": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "step_index": {
             "type": "integer",
-            "minimum": 0.0,
-            "title": "Step Number"
+            "title": "Step Index"
           },
-          "description": {
+          "kind": {
             "type": "string",
-            "title": "Description",
-            "default": ""
-          },
-          "action_type": {
-            "type": "string",
-            "title": "Action Type",
-            "description": "Action: tool_call, direct_response, approval_request, finish"
+            "title": "Kind"
           },
           "tool_name": {
             "anyOf": [
@@ -4689,12 +4468,19 @@
             ],
             "title": "Tool Name"
           },
-          "tool_args": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Tool Args"
+          "args_json": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Args Json"
           },
-          "observation": {
+          "result_preview": {
             "anyOf": [
               {
                 "type": "string"
@@ -4703,59 +4489,40 @@
                 "type": "null"
               }
             ],
-            "title": "Observation"
+            "title": "Result Preview"
           },
           "status": {
             "type": "string",
-            "title": "Status",
-            "default": "completed"
+            "title": "Status"
           },
-          "execution_time_ms": {
-            "type": "number",
-            "title": "Execution Time Ms",
-            "default": 0.0
+          "duration_ms": {
+            "type": "integer",
+            "title": "Duration Ms",
+            "default": 0
           },
-          "timestamp": {
-            "type": "number",
-            "title": "Timestamp"
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
           }
         },
         "type": "object",
         "required": [
-          "step_number",
-          "action_type"
+          "id",
+          "step_index",
+          "kind",
+          "status",
+          "created_at"
         ],
-        "title": "StepExecutionRecord",
-        "description": "Observable record of an individual step executed in an agent run."
+        "title": "StepSummary",
+        "description": "Public DTO representing one persisted agent_run_steps row."
       },
-      "TaskState": {
+      "TaskSummary": {
         "properties": {
           "task_id": {
             "type": "string",
-            "title": "Task Id",
-            "description": "Unique task identifier"
+            "title": "Task Id"
           },
-          "tenant_id": {
-            "type": "string",
-            "title": "Tenant Id",
-            "description": "Tenant boundary identifier"
-          },
-          "user_id": {
-            "type": "string",
-            "title": "User Id",
-            "description": "User ownership identifier",
-            "default": "anonymous"
-          },
-          "goal": {
-            "type": "string",
-            "title": "Goal",
-            "description": "Target objective or problem statement"
-          },
-          "status": {
-            "$ref": "#/components/schemas/TaskStatus",
-            "default": "pending"
-          },
-          "active_run_id": {
+          "run_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -4764,51 +4531,54 @@
                 "type": "null"
               }
             ],
-            "title": "Active Run Id"
+            "title": "Run Id"
           },
-          "created_at": {
-            "type": "number",
-            "title": "Created At"
+          "tenant_id": {
+            "type": "string",
+            "title": "Tenant Id"
           },
-          "updated_at": {
-            "type": "number",
-            "title": "Updated At"
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
           },
           "metadata": {
             "additionalProperties": true,
             "type": "object",
             "title": "Metadata"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
           }
         },
         "type": "object",
         "required": [
           "task_id",
           "tenant_id",
-          "goal"
+          "user_id",
+          "goal",
+          "title",
+          "status",
+          "created_at",
+          "updated_at"
         ],
-        "title": "TaskState",
-        "description": "Persistent representation of an Agent Task."
-      },
-      "TaskStatus": {
-        "type": "string",
-        "enum": [
-          "pending",
-          "planning",
-          "ready",
-          "running",
-          "executing",
-          "paused_approval",
-          "waiting_approval",
-          "verifying",
-          "replanning",
-          "completed",
-          "failed",
-          "cancelled",
-          "rejected",
-          "timeout"
-        ],
-        "title": "TaskStatus",
-        "description": "Lifecycle states of an overarching Agent task."
+        "title": "TaskSummary",
+        "description": "Public DTO representing an agent task backed by agent_runs."
       },
       "TenantBudget": {
         "properties": {
@@ -4927,56 +4697,6 @@
         ],
         "title": "TenantBudget",
         "description": "Tenant token quota and dollar budget status."
-      },
-      "ToolResultSubmission": {
-        "properties": {
-          "call_id": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 8,
-            "title": "Call Id",
-            "description": "Unique tool call execution identifier generated during interrupt()"
-          },
-          "result": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Result",
-            "description": "Structured tool output (e.g. file contents, AST matches, test outcome)"
-          },
-          "thread_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 128
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Thread Id",
-            "description": "Optional LangGraph thread identifier"
-          },
-          "conversation_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 128
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Conversation Id",
-            "description": "Optional conversation identifier"
-          }
-        },
-        "type": "object",
-        "required": [
-          "call_id",
-          "result"
-        ],
-        "title": "ToolResultSubmission",
-        "description": "Payload submitted by client application upon completing a local tool execution."
       },
       "UpdateBudgetRequest": {
         "properties": {
@@ -5098,7 +4818,11 @@
     },
     {
       "name": "Chat",
-      "description": "Server-Sent Events (SSE) streaming chat endpoints powered by LangGraph"
+      "description": "Server-Sent Events (SSE) streaming chat endpoints powered by the Canonical AI Orchestrator"
+    },
+    {
+      "name": "Conversations",
+      "description": "Persistent tenant- and owner-scoped chat thread history"
     },
     {
       "name": "RAG",

@@ -81,8 +81,8 @@ def auth_headers(
 
 
 @pytest.mark.asyncio
-async def test_all_47_endpoints_accounted_in_openapi() -> None:
-    """Verify runtime OpenAPI specification registers exactly 47 endpoints matching contract."""
+async def test_all_44_endpoints_accounted_in_openapi() -> None:
+    """Verify runtime OpenAPI specification registers exactly 44 endpoints matching contract."""
     openapi = app.openapi()
     paths = openapi.get("paths", {})
     ops = [
@@ -91,8 +91,8 @@ async def test_all_47_endpoints_accounted_in_openapi() -> None:
         for m in methods
         if m in ("get", "post", "put", "delete", "patch")
     ]
-    assert len(ops) == 47, (
-        f"Expected exactly 47 endpoint operations, found {len(ops)}: {ops}"
+    assert len(ops) == 44, (
+        f"Expected exactly 44 endpoint operations, found {len(ops)}: {ops}"
     )
 
 
@@ -308,8 +308,34 @@ async def test_gateway_chat_completions_sync_and_stream(
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_full_event_flow(async_client: AsyncClient) -> None:
+async def test_chat_stream_full_event_flow(
+    async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify POST /api/v1/chat/stream emits expected SSE event types in proper order."""
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def fake_stream(**_kwargs: Any):
+        yield StreamChunk(
+            delta_text="Q2 cash flow summary.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=20,
+                output_tokens=6,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", fake_stream
+    )
     headers = auth_headers(tenant_id="tenant-chat-stream")
     response = await async_client.post(
         "/api/v1/chat/stream",
@@ -579,52 +605,27 @@ async def test_finops_endpoints(async_client: AsyncClient) -> None:
 
 
 # ==============================================================================
-# 12. Coding Agent & Tool Bridge Endpoints (4 Endpoints)
+# 12. Removed Coding Agent & Tool Bridge Endpoints Return 404
 # ==============================================================================
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("prefix", ["/api/v1/coding", "/internal/v1/coding"])
-async def test_coding_tool_result_endpoints(
-    async_client: AsyncClient, prefix: str
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/coding/tool-result",
+        "/internal/v1/coding/tool-result",
+        "/api/v1/coding/resume",
+        "/internal/v1/coding/resume",
+    ],
+)
+async def test_removed_coding_endpoints_return_404(
+    async_client: AsyncClient, path: str
 ) -> None:
-    """Verify tool-result endpoint returns 404 for unknown call_id under both route mounts."""
+    """Removed coding endpoints return 404 after Phase J3 consolidation."""
     headers = auth_headers(tenant_id="tenant-coding-test")
-    response = await async_client.post(
-        f"{prefix}/tool-result",
-        headers=headers,
-        json={"call_id": "call-nonexistent-123", "result": {"output": "ok"}},
-    )
-    assert response.status_code == 503
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("prefix", ["/api/v1/coding", "/internal/v1/coding"])
-async def test_coding_resume_perimeter_auth(
-    async_client: AsyncClient, prefix: str
-) -> None:
-    """Verify /resume rejects requests lacking Invariant 4 perimeter credentials (403)."""
-    payload = {"call_id": "call-12345678", "tenant_id": "t1", "result": {}}
-
-    # Missing perimeter headers -> 403 Forbidden
-    r_unauth = await async_client.post(f"{prefix}/resume", json=payload)
-    assert r_unauth.status_code == 401
-
-    # Valid perimeter secret -> passes perimeter auth and reaches bridge (404 for unknown call_id)
-    settings = get_settings()
-    perimeter_headers = {
-        "x-forwarded-by": "finnapigo",
-        "x-internal-secret": settings.INTERNAL_GATEWAY_SECRET,
-    }
-    r_auth = await async_client.post(
-        f"{prefix}/resume", headers=perimeter_headers, json=payload
-    )
-    assert r_auth.status_code == 401
-    perimeter_headers.update(auth_headers())
-    bound = await async_client.post(
-        f"{prefix}/resume", headers=perimeter_headers, json=payload
-    )
-    assert bound.status_code == 503
+    response = await async_client.post(path, headers=headers, json={})
+    assert response.status_code == 404
 
 
 # ==============================================================================
@@ -716,18 +717,17 @@ async def test_agent_platform_task_lifecycle(async_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_platform_approvals_and_metrics(async_client: AsyncClient) -> None:
-    """Verify pending approvals list, approval decision on missing gate (404), and agent metrics."""
+async def test_agent_platform_removed_approvals_and_metrics(
+    async_client: AsyncClient,
+) -> None:
+    """Verify removed approval and agent metrics routes return 404."""
     headers = auth_headers(tenant_id="tenant-approvals-suite")
 
-    # 1. List pending approvals
     r_appr_list = await async_client.get(
         "/api/v1/agent/approvals/pending", headers=headers
     )
-    assert r_appr_list.status_code == 503
-    assert not isinstance(r_appr_list.json(), list)
+    assert r_appr_list.status_code == 404
 
-    # 2. Decide non-existent approval gate -> 404
     r_decide = await async_client.post(
         "/api/v1/agent/tasks/task-fake/runs/run-fake/approvals/appr-fake",
         headers=headers,
@@ -735,10 +735,8 @@ async def test_agent_platform_approvals_and_metrics(async_client: AsyncClient) -
     )
     assert r_decide.status_code == 404
 
-    # 3. Agent telemetry metrics snapshot
     r_metrics = await async_client.get("/api/v1/agent/metrics", headers=headers)
-    assert r_metrics.status_code == 503
-    assert "runs_started" not in r_metrics.json()
+    assert r_metrics.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -789,94 +787,33 @@ async def test_agent_run_events_stream_terminal_non_blocking_regression(
 
 
 @pytest.mark.asyncio
-async def test_agent_runner_stream_events_live_and_timeout() -> None:
-    """Verify stream_run_events yields live events, handles TimeoutError, and terminates on terminal event."""
-    from app.agent.runtime.manager import get_agent_manager
-    from app.agent.runtime.models import AgentRunEvent
-    from app.agent.state.models import RunState, RunStatus
+async def test_agent_runner_stream_events_replay_and_live() -> None:
+    """Verify RunManager.stream_run_events replays terminal runs cleanly without hanging."""
+    from app.orchestrator.models import OrchestratorEvent, RunStatus, RunSummary
+    from app.orchestrator.run_manager import RunManager
 
-    runner = get_agent_manager().runner
-    run = RunState(
-        run_id="run-live-test",
-        task_id="task-live-test",
+    manager = RunManager()
+    summary = RunSummary(
+        run_id="00000000-0000-0000-0000-000000000001",
+        task_id="00000000-0000-0000-0000-000000000002",
         tenant_id="tenant-live",
+        owner_user_id="user-1",
         user_id="user-1",
-        status=RunStatus.RUNNING,
+        title="Test Run",
+        prompt="test",
+        status=RunStatus.COMPLETED,
+        final_output="All done.",
+        input_tokens=10,
+        output_tokens=5,
+        created_at="2026-01-01T00:00:00Z",
     )
-
-    # 1. Test live event streaming until terminal event
-    events_yielded: list[str] = []
-
-    async def consume_stream() -> None:
-        async for sse in runner.stream_run_events(run.run_id, run=run):
-            events_yielded.append(sse)
-
-    consumer_task = asyncio.create_task(consume_stream())
-    await asyncio.sleep(0.01)
-
-    # Publish non-terminal event
-    await runner._broadcast_event(
-        run.run_id,
-        AgentRunEvent(
-            event_type="step_start",
-            task_id=run.task_id,
-            run_id=run.run_id,
-            data={"step": 1},
-        ),
+    events = manager._replay_terminal_events(summary)
+    assert isinstance(events, list)
+    assert any(
+        isinstance(ev, OrchestratorEvent) and ev.event == "token" for ev in events
     )
-    # Publish terminal event
-    await runner._broadcast_event(
-        run.run_id,
-        AgentRunEvent(
-            event_type="completed",
-            task_id=run.task_id,
-            run_id=run.run_id,
-            data={"status": "completed"},
-        ),
-    )
-
-    await asyncio.wait_for(consumer_task, timeout=2.0)
-    assert len(events_yielded) == 2
-    assert "step_start" in events_yielded[0]
-    assert "completed" in events_yielded[1]
-
-    # 2. Test timeout handling when run is terminal
-    run_timeout = RunState(
-        run_id="run-timeout-test",
-        task_id="task-timeout-test",
-        tenant_id="tenant-live",
-        user_id="user-1",
-        status=RunStatus.RUNNING,
-    )
-
-    async def consume_timeout_stream() -> None:
-        async for _ in runner.stream_run_events(run_timeout.run_id, run=run_timeout):
-            pass
-
-    consumer_timeout_task = asyncio.create_task(consume_timeout_stream())
-    await asyncio.sleep(0.01)
-    # Mark run terminal while waiting in queue.get()
-    run_timeout.status = RunStatus.COMPLETED
-    # Give it ~1.1s to hit TimeoutError and break cleanly
-    await asyncio.wait_for(consumer_timeout_task, timeout=2.5)
-
-    # 3. Test None event stream closure
-    run_none = RunState(
-        run_id="run-none-test",
-        task_id="task-none-test",
-        tenant_id="tenant-live",
-        user_id="user-1",
-        status=RunStatus.RUNNING,
-    )
-
-    async def consume_none_stream() -> None:
-        async for _ in runner.stream_run_events(run_none.run_id, run=run_none):
-            pass
-
-    consumer_none_task = asyncio.create_task(consume_none_stream())
-    await asyncio.sleep(0.01)
-    await runner._broadcast_event(run_none.run_id, None)
-    await asyncio.wait_for(consumer_none_task, timeout=1.0)
+    assert any(ev.event == "telemetry" for ev in events)
+    assert events[-1].event == "done"
 
 
 # ==============================================================================

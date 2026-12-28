@@ -183,6 +183,8 @@ async def call_upstream_llm_detailed(
                 model=resp.model,
                 provider=resp.provider,
                 telemetry=resp.telemetry,
+                tool_calls=resp.tool_calls,
+                finish_reason=resp.finish_reason,
             )
     except Exception as exc:
         metrics.record_provider_request(

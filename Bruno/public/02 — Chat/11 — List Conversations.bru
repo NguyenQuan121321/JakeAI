@@ -1,0 +1,21 @@
+meta {
+  name: 11 — List Conversations
+  type: http
+  seq: 11
+}
+
+get {
+  url: {{base_url}}/api/v1/conversations
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token_a}}
+}
+
+tests {
+  test("List conversations returns 200", function() {
+    expect([200]).to.include(res.getStatus());
+  });
+}

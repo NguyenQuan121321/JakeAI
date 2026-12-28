@@ -163,16 +163,16 @@ def test_perimeter_auth_hmac_replay_and_drift_window() -> None:
 
 
 # -----------------------------------------------------------------------------
-# 2. HTTP Endpoint Level Contract (/internal/v1/coding/resume)
+# 2. Removed Coding Resume Endpoints Return 404
 # -----------------------------------------------------------------------------
 
 
-def test_internal_resume_perimeter_http_contract():
+def test_removed_coding_resume_routes_return_404():
     from tests.fixtures.auth import create_test_jwt
 
     settings = get_settings()
     payload = {
-        "call_id": "call-contract-unavailable",
+        "call_id": "call-contract-removed",
         "tenant_id": "forged",
         "result": {"status": "success"},
     }
@@ -180,14 +180,6 @@ def test_internal_resume_perimeter_http_contract():
         "X-Forwarded-By": "FinnApiGo",
         "X-Internal-Secret": settings.INTERNAL_GATEWAY_SECRET,
     }
-    # Perimeter provenance cannot substitute for user authority, including valid HMAC.
-    for headers in [{}, perimeter, {"X-Forwarded-By": "FinnApiGo"}]:
-        assert (
-            client.post(
-                "/internal/v1/coding/resume", headers=headers, json=payload
-            ).status_code
-            == 401
-        )
     token = create_test_jwt(
         sub="42", tenant_id="verified", permissions=["agent:execute"]
     )
@@ -197,5 +189,4 @@ def test_internal_resume_perimeter_http_contract():
             headers={**perimeter, "Authorization": "Bearer " + token},
             json=payload,
         )
-        assert response.status_code == 503
-        assert "Durable" in response.json()["detail"]
+        assert response.status_code == 404

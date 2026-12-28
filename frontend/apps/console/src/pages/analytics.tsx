@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import { useAnalyticsDashboardQuery } from "@/api/hooks/use-analytics-query";
 import { useFinopsSummaryQuery } from "@/api/hooks/use-finops-query";
-import { useAgentMetricsQuery } from "@/api/hooks/use-agent-query";
 import { useAuth } from "@/context/auth-context";
 import { MetricCard } from "@/components/ui/metric-card";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
@@ -45,10 +44,6 @@ export default function AnalyticsPage() {
     data: summary,
     isLoading: isSummaryLoading,
   } = useFinopsSummaryQuery();
-
-  const {
-    data: agentMetrics,
-  } = useAgentMetricsQuery();
 
   // Permission Guard
   if (!canReadAnalytics) {
@@ -268,53 +263,20 @@ export default function AnalyticsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {agentMetrics ? (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <div className="p-2.5 rounded bg-muted/40">
-                  <span className="text-muted-foreground block">Active Runs</span>
-                  <span className="text-base font-bold text-foreground font-mono">
-                    {formatNumber(
-                      Math.max(
-                        0,
-                        (agentMetrics.runs_started ?? 0) -
-                          ((agentMetrics.runs_completed ?? 0) +
-                            (agentMetrics.runs_failed ?? 0) +
-                            (agentMetrics.runs_cancelled ?? 0))
-                      )
-                    )}
-                  </span>
-                </div>
-                <div className="p-2.5 rounded bg-muted/40">
-                  <span className="text-muted-foreground block">Completed Runs</span>
-                  <span className="text-base font-bold text-foreground font-mono">
-                    {formatNumber(agentMetrics.runs_completed ?? 0)}
-                  </span>
-                </div>
-                <div className="p-2.5 rounded bg-muted/40">
-                  <span className="text-muted-foreground block">Waiting Approvals</span>
-                  <span className="text-base font-bold text-amber-600 dark:text-amber-400 font-mono">
-                    {formatNumber(
-                      Math.max(
-                        0,
-                        (agentMetrics.approvals_requested ?? 0) -
-                          ((agentMetrics.approvals_approved ?? 0) +
-                            (agentMetrics.approvals_rejected ?? 0))
-                      )
-                    )}
-                  </span>
-                </div>
-                <div className="p-2.5 rounded bg-muted/40">
-                  <span className="text-muted-foreground block">Steps Executed</span>
-                  <span className="text-base font-bold text-foreground font-mono">
-                    {formatNumber(agentMetrics.steps_executed ?? 0)}
-                  </span>
-                </div>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="p-2.5 rounded bg-muted/40">
+                <span className="text-muted-foreground block">Total Agent Runs</span>
+                <span className="text-base font-bold text-foreground font-mono">
+                  {formatNumber(dashboard.total_agent_runs ?? 0)}
+                </span>
               </div>
-            ) : (
-              <div className="text-xs text-muted-foreground py-4 text-center">
-                Agent execution telemetry is active and synchronized.
+              <div className="p-2.5 rounded bg-muted/40">
+                <span className="text-muted-foreground block">RAG Documents</span>
+                <span className="text-base font-bold text-foreground font-mono">
+                  {formatNumber(dashboard.total_rag_documents ?? 0)}
+                </span>
               </div>
-            )}
+            </div>
           </CardContent>
         </Card>
 

@@ -104,6 +104,8 @@ class UpstreamLLMResponse(BaseModel):
     model: str
     provider: str
     telemetry: ProviderCacheTelemetry
+    tool_calls: list[dict[str, Any]] | None = None
+    finish_reason: str | None = "stop"
 
 
 class ModelCapabilities(BaseModel):

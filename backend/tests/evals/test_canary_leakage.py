@@ -11,7 +11,6 @@ Verifies zero cross-tenant leakage across:
 
 import pytest
 
-from app.agent.memory.manager import AgentMemoryManager
 from app.evals.rag_evaluator import evaluate_rag_case
 from app.optimizer.semantic_cache import SemanticCacheManager
 from app.providers.errors import ProviderError, sanitize_error_message
@@ -90,30 +89,6 @@ async def test_cache_tenant_isolation_canary():
     entry_a = await cache.get(prompt=prompt, model="gpt-4o", tenant_id="tenant_a")
     assert entry_a is not None
     assert CANARY_A in entry_a.response
-
-
-def test_episodic_memory_tenant_isolation():
-    """Verify episodic memory retrieval respects strict tenant partitions."""
-    mem_mgr = AgentMemoryManager()
-
-    # Store episodic memory for tenant_a
-    mem_mgr.remember_episodic(
-        tenant_id="tenant_a",
-        user_id="user_1",
-        key="bonus_info",
-        value=f"Annual bonus code: {CANARY_A}",
-        summary="Bonus payroll",
-    )
-
-    # Query as tenant_b
-    res_b = mem_mgr.recall_relevant(
-        tenant_id="tenant_b",
-        user_id="user_2",
-        query_key="bonus_info",
-    )
-    assert len(res_b) == 0
-    for record in res_b:
-        assert CANARY_A not in str(record.value)
 
 
 def test_error_message_credential_sanitization():

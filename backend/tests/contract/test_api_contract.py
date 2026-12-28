@@ -34,8 +34,8 @@ client = TestClient(app)
 
 OPENAPI_PATH = Path(__file__).resolve().parent.parent.parent / "openapi.json"
 
-# Exact set of 9 endpoints that are explicitly public or perimeter-secret authenticated.
-# All other 38 endpoints MUST require FinnApiGoAuth Bearer JWT security.
+# Exact set of 7 endpoints that are explicitly public or operator-secret protected.
+# All other 37 endpoints MUST require FinnApiGoAuth Bearer JWT security.
 PUBLIC_OR_PERIMETER_OPERATIONS: set[tuple[str, str]] = {
     ("GET", "/health"),
     ("GET", "/health/live"),
@@ -44,8 +44,6 @@ PUBLIC_OR_PERIMETER_OPERATIONS: set[tuple[str, str]] = {
     ("GET", "/api/v1/health"),
     ("GET", "/api/v1/health/live"),
     ("GET", "/api/v1/health/ready"),
-    ("POST", "/api/v1/coding/resume"),
-    ("POST", "/internal/v1/coding/resume"),
 }
 
 # Endpoints that produce Server-Sent Events (SSE)
@@ -83,8 +81,8 @@ def test_openapi_schema_metadata(runtime_openapi: dict[str, Any]) -> None:
     assert runtime_openapi["info"]["title"] == "JakeAI Platform"
     assert runtime_openapi["info"]["version"] == "0.1.0"
     assert "paths" in runtime_openapi
-    assert len(runtime_openapi["paths"]) == 43, (
-        f"Expected exactly 43 unique paths, found {len(runtime_openapi['paths'])}"
+    assert len(runtime_openapi["paths"]) == 40, (
+        f"Expected exactly 40 unique paths, found {len(runtime_openapi['paths'])}"
     )
 
 
@@ -163,11 +161,11 @@ ALL_OPERATIONS: list[tuple[str, str, dict[str, Any]]] = _extract_all_operations(
 )
 
 
-def test_exact_47_public_operations_accounted(runtime_openapi: dict[str, Any]) -> None:
-    """Ensure exactly 47 distinct HTTP operations are registered and exposed."""
+def test_exact_44_public_operations_accounted(runtime_openapi: dict[str, Any]) -> None:
+    """Ensure exactly 44 distinct HTTP operations are registered and exposed."""
     ops = _extract_all_operations(runtime_openapi)
-    assert len(ops) == 47, (
-        f"Expected exactly 47 endpoint operations, found {len(ops)}: {[(m, p) for m, p, _ in ops]}"
+    assert len(ops) == 44, (
+        f"Expected exactly 44 endpoint operations, found {len(ops)}: {[(m, p) for m, p, _ in ops]}"
     )
 
 
@@ -289,7 +287,7 @@ def test_operation_path_parameter_bindings(runtime_openapi: dict[str, Any]) -> N
 
 
 def test_operation_authentication_contracts(runtime_openapi: dict[str, Any]) -> None:
-    """Verify security requirements across all 47 operations strictly conform to contract."""
+    """Verify security requirements across all 44 operations strictly conform to contract."""
     ops = _extract_all_operations(runtime_openapi)
 
     for method, path, op in ops:
@@ -338,7 +336,7 @@ def test_operation_request_body_contracts(runtime_openapi: dict[str, Any]) -> No
 
 
 def test_operation_response_schema_contracts(runtime_openapi: dict[str, Any]) -> None:
-    """Verify response schemas, status codes, and error models across all 47 operations."""
+    """Verify response schemas, status codes, and error models across all 44 operations."""
     ops = _extract_all_operations(runtime_openapi)
     schemas = runtime_openapi.get("components", {}).get("schemas", {})
 
@@ -608,3 +606,29 @@ def test_agent_run_events_sse_contract(runtime_openapi: dict[str, Any]) -> None:
     assert "text/event-stream" in content, (
         "Agent run events must specify 'text/event-stream' content type"
     )
+
+
+def test_j3_conversations_and_agent_runs_contracts(
+    runtime_openapi: dict[str, Any],
+) -> None:
+    """Verify J3 conversation history and paginated agent run listing contracts."""
+    paths = runtime_openapi.get("paths", {})
+    assert "/api/v1/conversations" in paths
+    assert "get" in paths["/api/v1/conversations"]
+    assert "/api/v1/conversations/{conversation_id}/messages" in paths
+    assert "get" in paths["/api/v1/conversations/{conversation_id}/messages"]
+    assert "/api/v1/conversations/{conversation_id}" in paths
+    assert "delete" in paths["/api/v1/conversations/{conversation_id}"]
+    assert "/api/v1/agent/runs" in paths
+    assert "get" in paths["/api/v1/agent/runs"]
+
+    # Superseded coding, approval, and agent metrics routes must stay absent.
+    for removed in (
+        "/api/v1/coding/tool-result",
+        "/api/v1/coding/resume",
+        "/internal/v1/coding/tool-result",
+        "/internal/v1/coding/resume",
+        "/api/v1/agent/approvals/pending",
+        "/api/v1/agent/metrics",
+    ):
+        assert removed not in paths, f"Removed route still exposed: {removed}"

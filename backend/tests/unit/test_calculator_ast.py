@@ -1,10 +1,12 @@
-"""Unit tests for the safe AST-based CalculatorTool (zero eval())."""
+"""Unit tests for the safe AST-based calculator tool (zero eval())."""
 
 from __future__ import annotations
 
 import pytest
 
-from app.agent.tools.builtins.mock_tools import CalculatorTool, safe_evaluate_arithmetic
+from app.core.context import TenantContext
+from app.orchestrator.models import ToolExecutionContext
+from app.orchestrator.tools import get_tool_registry, safe_evaluate_arithmetic
 
 
 @pytest.mark.parametrize(
@@ -14,6 +16,7 @@ from app.agent.tools.builtins.mock_tools import CalculatorTool, safe_evaluate_ar
         ("(100 - 25) / 3", 25.0),
         ("17 // 5", 3),
         ("17 % 5", 2),
+        ("2 ** 10", 1024),
         ("-5 + +8", 3),
         ("2.5 * 4", 10.0),
     ],
@@ -21,7 +24,10 @@ from app.agent.tools.builtins.mock_tools import CalculatorTool, safe_evaluate_ar
 async def test_calculator_evaluates_safe_arithmetic(
     expr: str, expected: int | float
 ) -> None:
-    res = await CalculatorTool().execute({"expression": expr})
+    ctx = ToolExecutionContext(
+        tenant_context=TenantContext(tenant_id="tenant-calc", user_id="1")
+    )
+    res = await get_tool_registry().execute("calculator", {"expression": expr}, ctx)
     assert res.success is True
     assert res.output["result"] == expected
 
@@ -31,7 +37,8 @@ async def test_calculator_evaluates_safe_arithmetic(
     [
         "",
         "   ",
-        "2 ** 100",
+        "2 ** 101",
+        "9 ** 9 ** 9",
         "2 ^ 3",
         "__import__('os').system('echo pwn')",
         "open('/etc/passwd').read()",
@@ -46,7 +53,10 @@ async def test_calculator_evaluates_safe_arithmetic(
     ],
 )
 async def test_calculator_rejects_unsafe_or_invalid_expressions(bad_expr: str) -> None:
-    res = await CalculatorTool().execute({"expression": bad_expr})
+    ctx = ToolExecutionContext(
+        tenant_context=TenantContext(tenant_id="tenant-calc", user_id="1")
+    )
+    res = await get_tool_registry().execute("calculator", {"expression": bad_expr}, ctx)
     assert res.success is False
     assert res.error
 

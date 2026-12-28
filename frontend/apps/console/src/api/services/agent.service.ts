@@ -1,7 +1,7 @@
 /**
- * JakeAI Agent Platform Service
+ * JakeAI Agent Platform Service (Canonical AI Orchestrator)
  *
- * Covers tasks, autonomous execution runs, approval gates, and runtime telemetry.
+ * Covers durable tasks, paginated runs, SSE event streaming, and cooperative cancel.
  */
 
 import { apiClient } from "../client/http-client";
@@ -9,10 +9,8 @@ import type {
   TaskState,
   CreateTaskRequest,
   RunState,
+  RunListResponse,
   CreateRunRequest,
-  ApprovalRequest,
-  ApprovalDecision,
-  AgentMetricsSnapshot,
 } from "../types/domain";
 
 import { tokenStore } from "../auth/token-store";
@@ -37,13 +35,19 @@ export class AgentService {
         : "";
   }
 
-  public async listPendingApprovals(): Promise<ApprovalRequest[]> {
-    const res = await apiClient.get<ApprovalRequest[]>("/api/v1/agent/approvals/pending");
-    return res.data;
-  }
-
-  public async getMetrics(): Promise<AgentMetricsSnapshot> {
-    const res = await apiClient.get<AgentMetricsSnapshot>("/api/v1/agent/metrics");
+  public async listRuns(params?: {
+    limit?: number;
+    offset?: number;
+    status?: string;
+  }): Promise<RunListResponse> {
+    const query = new URLSearchParams();
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    if (params?.offset !== undefined) query.set("offset", String(params.offset));
+    if (params?.status) query.set("status", params.status);
+    const qs = query.toString();
+    const res = await apiClient.get<RunListResponse>(
+      `/api/v1/agent/runs${qs ? `?${qs}` : ""}`
+    );
     return res.data;
   }
 
@@ -68,19 +72,6 @@ export class AgentService {
   public async getRun(taskId: string, runId: string): Promise<RunState> {
     const res = await apiClient.get<RunState>(
       `/api/v1/agent/tasks/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}`
-    );
-    return res.data;
-  }
-
-  public async decideApproval(
-    taskId: string,
-    runId: string,
-    approvalId: string,
-    decision: ApprovalDecision
-  ): Promise<ApprovalRequest> {
-    const res = await apiClient.post<ApprovalRequest>(
-      `/api/v1/agent/tasks/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approvalId)}`,
-      decision
     );
     return res.data;
   }
@@ -173,16 +164,17 @@ export class AgentService {
           if (currentData) {
             try {
               const parsed = JSON.parse(currentData) as BackendRunEvent;
-              // Normalize event type if embedded
               if (!parsed.event_type && currentEventType) {
                 parsed.event_type = currentEventType;
               }
               onEvent?.(parsed);
 
               if (
+                parsed.event_type === "done" ||
                 parsed.event_type === "completed" ||
                 parsed.event_type === "failed" ||
-                parsed.event_type === "cancelled"
+                parsed.event_type === "cancelled" ||
+                parsed.event_type === "error"
               ) {
                 onComplete?.();
                 return;
@@ -207,4 +199,3 @@ export class AgentService {
 }
 
 export const agentService = new AgentService();
-

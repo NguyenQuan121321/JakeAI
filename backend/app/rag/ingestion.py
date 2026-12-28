@@ -7,17 +7,85 @@ import logging
 import re
 from typing import Any
 
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import BaseModel, Field, model_validator
 
 from app.rag.models import DocumentChunk
 from app.rag.normalizer import normalize_text
-from app.rag.parsers import (
-    get_parser,
-)
+from app.rag.parsers import get_parser
 from app.rag.retriever import HybridRetriever, default_hybrid_retriever
 
 logger = logging.getLogger(__name__)
+
+
+class RecursiveCharacterTextSplitter:
+    """Lightweight pure-Python recursive text splitter with sliding overlap."""
+
+    def __init__(
+        self,
+        chunk_size: int = 500,
+        chunk_overlap: int = 50,
+        separators: list[str] | None = None,
+    ) -> None:
+        self.chunk_size = max(1, chunk_size)
+        self.chunk_overlap = max(0, min(chunk_overlap, self.chunk_size - 1))
+        self.separators = separators or ["\n\n", "\n", ". ", "; ", ", ", " ", ""]
+
+    def _split_recursive(self, text: str, separators: list[str]) -> list[str]:
+        if len(text) <= self.chunk_size or not separators:
+            return [text] if text else []
+        sep = separators[0]
+        rest = separators[1:]
+        if sep == "":
+            step = max(1, self.chunk_size - self.chunk_overlap)
+            return [text[i : i + self.chunk_size] for i in range(0, len(text), step)]
+        parts = text.split(sep)
+        if len(parts) == 1:
+            return self._split_recursive(text, rest)
+        pieces: list[str] = []
+        current = ""
+        for part in parts:
+            candidate = part if not current else f"{current}{sep}{part}"
+            if len(candidate) <= self.chunk_size:
+                current = candidate
+            else:
+                if current:
+                    pieces.append(current)
+                if len(part) > self.chunk_size:
+                    pieces.extend(self._split_recursive(part, rest))
+                    current = ""
+                else:
+                    current = part
+        if current:
+            pieces.append(current)
+        return pieces
+
+    def split_text(self, text: str) -> list[str]:
+        """Split text into non-empty chunks bounded by chunk_size with overlap."""
+        cleaned = text.strip()
+        if not cleaned:
+            return []
+        raw = [
+            p.strip()
+            for p in self._split_recursive(cleaned, self.separators)
+            if p.strip()
+        ]
+        if self.chunk_overlap <= 0 or len(raw) <= 1:
+            return raw
+        merged: list[str] = [raw[0]]
+        for piece in raw[1:]:
+            prev = merged[-1]
+            tail = (
+                prev[-self.chunk_overlap :] if len(prev) > self.chunk_overlap else prev
+            )
+            if (
+                tail
+                and not piece.startswith(tail)
+                and len(tail) + 1 + len(piece) <= self.chunk_size
+            ):
+                merged.append(f"{tail} {piece}".strip())
+            else:
+                merged.append(piece)
+        return merged
 
 
 class DocumentIngestRequest(BaseModel):

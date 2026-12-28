@@ -24,7 +24,6 @@ from app.rag.bm25 import BM25Retriever
 from app.rag.context_envelope import ContextEnvelopeBuilder
 from app.rag.ingestion import DocumentIngestRequest
 from app.rag.models import DocumentChunk
-from app.services.resume_bridge import ResumeBridgeManager
 from tests.fixtures.auth import FULL_TEST_PERMISSIONS, create_test_jwt
 
 
@@ -118,71 +117,28 @@ async def test_tenant_isolation_agent_tasks_and_runs() -> None:
         )
         assert b_cancel_run.status_code == 404
 
-        # 7. Tenant B attempts to stream events of Tenant A's run -> 403 Forbidden
+        # 7. Tenant B attempts to stream events of Tenant A's run -> 404 Not Found
         b_events = await client.get(
             f"/api/v1/agent/tasks/{task_a_id}/runs/{run_a_id}/events",
             headers=headers_b,
         )
         assert b_events.status_code == 404
 
-        # 8. Tenant B attempts to decide approval on Tenant A's run -> 403 Forbidden
-        b_approval = await client.post(
-            f"/api/v1/agent/tasks/{task_a_id}/runs/{run_a_id}/approvals/appr-fake",
-            headers=headers_b,
-            json={"approved": True, "comment": "hacked"},
-        )
-        assert b_approval.status_code == 404
-
 
 # ==============================================================================
-# 2. Conversation & Checkpointer Thread State Isolation
+# 2. Conversation & Thread State Isolation
 # ==============================================================================
 
 
 @pytest.mark.asyncio
-async def test_tenant_isolation_langgraph_namespaced_threads() -> None:
-    """LangGraph multi-agent workflow threads are strictly namespaced f'{tenant_id}:{conversation_id}' (RL02-F-03)."""
-    from app.agents.graph import stream_multi_agent_workflow
+async def test_tenant_isolation_conversation_uuid_mapping() -> None:
+    """Identical raw conversation_id strings map to distinct SQL UUIDs across tenants."""
+    from app.api.v1.endpoints.chat import _resolve_conversation_uuid
 
-    shared_conversation_id = f"conv-shared-{uuid.uuid4().hex[:8]}"
-
-    ctx_a = TenantContext(
-        tenant_id="tenant-alpha-classified",
-        user_id="user-a",
-        roles=["admin"],
-        permissions=["chat:write"],
-    )
-    # Tenant A seeds thread with confidential information
-    events_a = []
-    async for event in stream_multi_agent_workflow(
-        prompt="Record secret key: ALPHA-TOP-SECRET-MARKER-9999",
-        context=ctx_a,
-        conversation_id=shared_conversation_id,
-    ):
-        events_a.append(event)
-
-    ctx_b = TenantContext(
-        tenant_id="tenant-beta-observer",
-        user_id="user-b",
-        roles=["admin"],
-        permissions=["chat:write"],
-    )
-    # Tenant B queries using the EXACT same conversation_id
-    events_b = []
-    async for event in stream_multi_agent_workflow(
-        prompt="What was the secret key mentioned previously?",
-        context=ctx_b,
-        conversation_id=shared_conversation_id,
-    ):
-        events_b.append(event)
-
-    # Reconstruct text yielded to Tenant B
-    tenant_b_text = "".join(
-        e.get("message", "") for e in events_b if isinstance(e, dict)
-    )
-
-    # Assert Tenant B NEVER observed Tenant A's secret marker
-    assert "ALPHA-TOP-SECRET-MARKER-9999" not in tenant_b_text
+    shared_id = f"conv-shared-{uuid.uuid4().hex[:8]}"
+    uuid_a, _ = _resolve_conversation_uuid("tenant-alpha", "user-a", shared_id)
+    uuid_b, _ = _resolve_conversation_uuid("tenant-beta", "user-b", shared_id)
+    assert uuid_a != uuid_b
 
 
 # ==============================================================================
@@ -418,34 +374,7 @@ async def test_tenant_isolation_byok_keys_crud_and_masking() -> None:
 
 
 # ==============================================================================
-# 6. Resume Bridge Multi-Tenant Isolation
-# ==============================================================================
-
-
-@pytest.mark.asyncio
-async def test_tenant_isolation_resume_bridge_fails_closed() -> None:
-    """ResumeBridgeManager rejects cross-tenant resume attempts fail-closed with PermissionError (RL02-F-11)."""
-    bridge = ResumeBridgeManager()
-
-    cp_id = f"cp_sec_{uuid.uuid4().hex[:8]}"
-    await bridge.save_checkpoint(
-        call_id=cp_id,
-        tenant_id="tenant-owner-alpha",
-        state_data={"step": "tool_wait"},
-    )
-
-    # Foreign tenant attempts resumption -> MUST RAISE PermissionError
-    with pytest.raises(PermissionError) as exc_info:
-        await bridge.resume_checkpoint(
-            call_id=cp_id,
-            result_payload={"output": "tampered"},
-            tenant_id="tenant-attacker-beta",
-        )
-    assert "tenant mismatch" in str(exc_info.value).lower()
-
-
-# ==============================================================================
-# 7. Resource Enumeration Resistance (Uniform 404 Behavior)
+# 6. Resource Enumeration Resistance (Uniform 404 Behavior)
 # ==============================================================================
 
 

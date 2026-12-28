@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     ]
 
     # FinnApiGo JWT & Identity Provider Integration
+    FINNAPIGO_BASE_URL: str = ""
     JWT_ALGORITHM: str = "HS256"
     JWT_SECRET_KEY: str = Field(default="", repr=False, exclude=True)
     JWT_SECRET_PREVIOUS: str | None = Field(default=None, repr=False, exclude=True)
@@ -109,6 +110,13 @@ class Settings(BaseSettings):
     MAX_REQUEST_BODY_BYTES: int = 10_485_760  # 10 MB payload ceiling
     REDIS_CONNECT_TIMEOUT_SECONDS: float = 0.5
     REDIS_COOLDOWN_SECONDS: float = 5.0
+
+    # Canonical AI Orchestrator Bounds
+    ORCHESTRATOR_DEFAULT_MAX_STEPS: int = Field(default=6, ge=1, le=10)
+    ORCHESTRATOR_HARD_MAX_STEPS: int = Field(default=10, ge=1, le=20)
+    ORCHESTRATOR_RUN_TIMEOUT_SECONDS: float = Field(default=120.0, gt=0, le=600.0)
+    ORCHESTRATOR_TOOL_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0, le=60.0)
+    IAM_TOOL_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0, le=30.0)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -228,3 +236,19 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Retrieve cached application settings instance."""
     return Settings()
+
+
+def resolve_finnapigo_base_url(settings: Settings | None = None) -> str:
+    """Resolve the FinnApiGo IAM base URL from explicit config or IDENTITY_STATE_URL."""
+    from urllib.parse import urlsplit
+
+    cfg = settings or get_settings()
+    explicit = cfg.FINNAPIGO_BASE_URL.strip().rstrip("/")
+    if explicit:
+        return explicit
+    state_url = cfg.IDENTITY_STATE_URL.strip()
+    if state_url:
+        parsed = urlsplit(state_url)
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}"
+    return ""

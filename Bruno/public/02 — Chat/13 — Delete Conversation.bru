@@ -1,0 +1,21 @@
+meta {
+  name: 13 — Delete Conversation
+  type: http
+  seq: 13
+}
+
+delete {
+  url: {{base_url}}/api/v1/conversations/{{conversation_id}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token_a}}
+}
+
+tests {
+  test("Delete conversation returns 200 or 404", function() {
+    expect([200, 404]).to.include(res.getStatus());
+  });
+}

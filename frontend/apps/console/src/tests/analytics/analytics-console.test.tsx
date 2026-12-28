@@ -103,10 +103,8 @@ describe("FE-06 Analytics & Operational Telemetry Suite", () => {
     });
 
     // Check agent telemetry labels
-    expect(screen.getByText("Active Runs")).toBeInTheDocument();
-    expect(screen.getByText("Completed Runs")).toBeInTheDocument();
-    expect(screen.getByText("Waiting Approvals")).toBeInTheDocument();
-    expect(screen.getByText("Steps Executed")).toBeInTheDocument();
+    expect(screen.getByText("Total Agent Runs")).toBeInTheDocument();
+    expect(screen.getByText("RAG Documents")).toBeInTheDocument();
 
     // Check PR audit count
     expect(screen.getByText("Pull Requests Audited")).toBeInTheDocument();

@@ -1,10 +1,7 @@
 """Unit and integration tests for RAG engine, hybrid retrieval, and Self-RAG loop."""
 
-from typing import TYPE_CHECKING
-
 import pytest
 
-from app.agents.verifier import verifier_node
 from app.rag.bm25 import BM25Retriever
 from app.rag.citations import CitationGenerator
 from app.rag.context_selector import ContextSelector
@@ -17,9 +14,6 @@ from app.rag.pipeline import RAGPipeline
 from app.rag.reranker import CrossEncoderReranker
 from app.rag.retriever import HybridRetriever
 from app.rag.vector_store import QdrantVectorStore
-
-if TYPE_CHECKING:
-    from app.agents.state import AgentState
 
 
 @pytest.fixture
@@ -148,65 +142,6 @@ def test_citation_generator(sample_chunks: list[DocumentChunk]) -> None:
     assert "[^1]" in annotated_text
     assert "#### 📚 Verifiable Citations & Sources" in annotated_text
     assert citations[0].tenant_id == "tenant-acme"
-
-
-@pytest.mark.asyncio
-async def test_verifier_node_self_rag_groundedness_pass() -> None:
-    """Verify verifier_node passes when response is grounded in retrieved context."""
-    state: AgentState = {
-        "prompt": "What was the revenue and operating expenses for ACME Corp?",
-        "tenant_id": "tenant-acme",
-        "financial_analysis": {
-            "revenue": 5000000.0,
-            "operating_expenses": 3200000.0,
-            "operating_income": 1800000.0,
-        },
-        "retrieved_chunks": [
-            {
-                "chunk_id": "c-1",
-                "content": (
-                    "Gross revenue is $5000000.0 and operating expenses "
-                    "are $3200000.0 with operating income $1800000.0"
-                ),
-                "tenant_id": "tenant-acme",
-            }
-        ],
-        "revision_count": 0,
-    }
-
-    result = await verifier_node(state)
-    assert result["verification_verdict"] == "PASS"
-    assert result["mascot_state"] == "success"
-    assert result["next_agent"] == "synthesizer"
-    assert result["groundedness_score"] >= 0.80
-
-
-@pytest.mark.asyncio
-async def test_verifier_node_self_rag_groundedness_reject_loop() -> None:
-    """Verify verifier_node triggers critique loop when groundedness is low."""
-    state: AgentState = {
-        "prompt": "What was the EBITDA?",
-        "tenant_id": "tenant-acme",
-        "financial_analysis": {
-            "revenue": 9999999.0,  # Hallucinated number not in context
-            "operating_expenses": 1000.0,
-            "operating_income": 9998999.0,
-        },
-        "retrieved_chunks": [
-            {
-                "chunk_id": "c-1",
-                "content": "Completely unrelated text with zero numbers.",
-                "tenant_id": "tenant-acme",
-            }
-        ],
-        "revision_count": 0,
-    }
-
-    result = await verifier_node(state)
-    assert result["verification_verdict"] == "NEEDS_REVISION"
-    assert result["mascot_state"] == "alert"
-    assert result["next_agent"] == "supervisor"
-    assert result["revision_count"] == 1
 
 
 def test_cross_encoder_reranker_with_custom_callable(

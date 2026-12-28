@@ -43,6 +43,29 @@ from app.providers.errors import (
 )
 
 
+def _convert_tools_to_anthropic(
+    tools: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Normalize OpenAI-style function tool schemas to Anthropic Messages format."""
+    converted: list[dict[str, Any]] = []
+    for tool in tools:
+        if "input_schema" in tool and "name" in tool:
+            converted.append(tool)
+            continue
+        fn = tool.get("function") if tool.get("type") == "function" else tool
+        if not isinstance(fn, dict) or not fn.get("name"):
+            continue
+        schema = fn.get("parameters") or fn.get("input_schema") or {"type": "object"}
+        converted.append(
+            {
+                "name": fn["name"],
+                "description": fn.get("description", ""),
+                "input_schema": schema,
+            }
+        )
+    return converted
+
+
 class AnthropicAdapter(LLMProvider):
     """Production adapter for Anthropic Claude models."""
 
@@ -144,7 +167,9 @@ class AnthropicAdapter(LLMProvider):
             "stream": stream,
         }
         if request.tools:
-            payload["tools"] = request.tools
+            anthropic_tools = _convert_tools_to_anthropic(request.tools)
+            if anthropic_tools:
+                payload["tools"] = anthropic_tools
         if request.extra_params:
             for k, v in request.extra_params.items():
                 if k in self._ALLOWED_EXTRA_PARAMS:
@@ -331,6 +356,26 @@ class AnthropicAdapter(LLMProvider):
                                             usage.get("cache_creation_input_tokens", 0)
                                             or 0
                                         )
+                                elif etype == "content_block_start":
+                                    block = event_data.get("content_block", {})
+                                    if block.get("type") == "tool_use":
+                                        idx = int(event_data.get("index", 0) or 0)
+                                        yield StreamChunk(
+                                            delta_text="",
+                                            model=payload["model"],
+                                            provider=self.provider_name,
+                                            tool_call_chunks=[
+                                                {
+                                                    "index": idx,
+                                                    "id": block.get("id", ""),
+                                                    "type": "function",
+                                                    "function": {
+                                                        "name": block.get("name", ""),
+                                                        "arguments": "",
+                                                    },
+                                                }
+                                            ],
+                                        )
                                 elif etype == "content_block_delta":
                                     delta = event_data.get("delta", {})
                                     if delta.get("type") == "text_delta":
@@ -338,6 +383,23 @@ class AnthropicAdapter(LLMProvider):
                                             delta_text=delta.get("text", ""),
                                             model=payload["model"],
                                             provider=self.provider_name,
+                                        )
+                                    elif delta.get("type") == "input_json_delta":
+                                        idx = int(event_data.get("index", 0) or 0)
+                                        yield StreamChunk(
+                                            delta_text="",
+                                            model=payload["model"],
+                                            provider=self.provider_name,
+                                            tool_call_chunks=[
+                                                {
+                                                    "index": idx,
+                                                    "function": {
+                                                        "arguments": delta.get(
+                                                            "partial_json", ""
+                                                        )
+                                                    },
+                                                }
+                                            ],
                                         )
                                 elif etype == "message_delta":
                                     usage = event_data.get("usage") or {}

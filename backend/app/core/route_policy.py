@@ -24,7 +24,10 @@ class DeliveryStopped(Exception):
 
 # Keys are registered route templates, never client-selected permission strings.
 USER_POLICY: dict[tuple[str, str], tuple[str, ...]] = {
-    ("POST", "/chat/stream"): ("chat:write", "rag:read"),
+    ("POST", "/chat/stream"): ("chat:write",),
+    ("GET", "/conversations"): ("chat:read",),
+    ("GET", "/conversations/{conversation_id}/messages"): ("chat:read",),
+    ("DELETE", "/conversations/{conversation_id}"): ("chat:write",),
     ("POST", "/rag/ingest"): ("rag:write",),
     ("GET", "/rag/tasks/{task_id}"): ("rag:read",),
     ("POST", "/rag/query"): ("rag:read",),
@@ -40,19 +43,13 @@ USER_POLICY: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/finops/budget"): ("finops:read",),
     ("POST", "/finops/budget"): ("finops:write",),
     ("GET", "/finops/reconciliation"): ("finops:read",),
-    ("POST", "/coding/tool-result"): ("agent:execute",),
-    ("POST", "/coding/resume"): ("agent:execute",),
     ("POST", "/agent/tasks"): ("agent:write",),
+    ("GET", "/agent/runs"): ("agent:read",),
     ("GET", "/agent/tasks/{task_id}"): ("agent:read",),
     ("POST", "/agent/tasks/{task_id}/runs"): ("agent:execute",),
     ("GET", "/agent/tasks/{task_id}/runs/{run_id}"): ("agent:read",),
     ("GET", "/agent/tasks/{task_id}/runs/{run_id}/events"): ("agent:read",),
     ("POST", "/agent/tasks/{task_id}/runs/{run_id}/cancel"): ("agent:write",),
-    ("POST", "/agent/tasks/{task_id}/runs/{run_id}/approvals/{approval_id}"): (
-        "agent:approve",
-    ),
-    ("GET", "/agent/approvals/pending"): ("agent:approve",),
-    ("GET", "/agent/metrics"): ("ops:read",),
 }
 for method, suffix in [
     ("POST", "/keys"),
@@ -84,8 +81,6 @@ def policy_for(method: str, path: str) -> tuple[str, ...] | str | None:
         return "operator"
     if suffix.startswith("/v1/"):
         suffix = "/gateway" + suffix[3:]
-    if suffix.startswith("/internal/v1/coding/"):
-        suffix = "/coding/" + suffix.rsplit("/", 1)[-1]
     return USER_POLICY.get((method, suffix))
 
 
@@ -172,33 +167,40 @@ class AuthorizationMiddleware:
                 raise HTTPException(403, "Insufficient permissions")
             request.state.authority_lease.operation_permissions = rule
             if route_path.startswith(get_settings().API_V1_STR + "/agent/tasks/"):
-                from app.agent.runtime.manager import get_agent_manager
+                from app.orchestrator.run_manager import get_run_manager
 
-                manager = get_agent_manager()
-                try:
-                    owned = manager.get_task(params["task_id"], context.tenant_id)
-                    if owned.user_id != context.user_id:
-                        raise KeyError
-                    if "run_id" in params:
-                        run = await manager.get_or_restore_run(
-                            params["run_id"], context.tenant_id
-                        )
-                        if (
-                            run.run_id != params["run_id"]
-                            or run.tenant_id != context.tenant_id
-                            or run.task_id != owned.task_id
-                            or run.user_id != context.user_id
-                        ):
-                            raise KeyError
-                except (KeyError, PermissionError):
-                    raise HTTPException(404, "Not found") from None
-            # These surfaces cannot safely convert RAM decisions/checkpoints or
-            # caller-supplied identity into durable execution authority (J07).
-            if "/coding/" in route_path or "/approvals/" in route_path:
-                raise HTTPException(
-                    503, "Durable execution authorization is unavailable"
+                owned = await get_run_manager().verify_ownership(
+                    context.tenant_id,
+                    context.user_id,
+                    params["task_id"],
+                    params.get("run_id"),
                 )
-            if route_path.endswith(("/analytics/metrics", "/agent/metrics")):
+                if not owned:
+                    raise HTTPException(404, "Not found")
+            if (
+                route_path.startswith(get_settings().API_V1_STR + "/conversations/")
+                and "conversation_id" in params
+            ):
+                import uuid as _uuid
+
+                from app.db.repositories.conversation_repo import (
+                    ConversationRepository,
+                )
+                from app.db.session import get_db_session
+
+                try:
+                    conv_uuid = _uuid.UUID(params["conversation_id"])
+                except ValueError:
+                    raise HTTPException(404, "Not found") from None
+                async with get_db_session() as session:
+                    conv_row = await ConversationRepository(session).get_conversation(
+                        context.tenant_id,
+                        conv_uuid,
+                        user_id=context.user_id,
+                    )
+                if conv_row is None:
+                    raise HTTPException(404, "Not found")
+            if route_path.endswith("/analytics/metrics"):
                 raise HTTPException(
                     503, "Process telemetry requires the private operator endpoint"
                 )

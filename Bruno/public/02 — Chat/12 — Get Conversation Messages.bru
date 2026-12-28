@@ -1,0 +1,21 @@
+meta {
+  name: 12 — Get Conversation Messages
+  type: http
+  seq: 12
+}
+
+get {
+  url: {{base_url}}/api/v1/conversations/{{conversation_id}}/messages
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token_a}}
+}
+
+tests {
+  test("Get conversation messages returns 200 or 404", function() {
+    expect([200, 404]).to.include(res.getStatus());
+  });
+}

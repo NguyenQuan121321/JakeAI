@@ -31,16 +31,6 @@ __all__ = [
 ]
 
 
-@pytest.fixture
-def component_decision_store(monkeypatch):
-    """Opt-in only: exercise orchestration from a pre-decided component record."""
-    from app.agent.approvals.manager import ApprovalManager
-    from tests.fixtures.approvals import component_decision
-
-    monkeypatch.setattr(ApprovalManager, "decide", component_decision)
-    monkeypatch.setattr(ApprovalManager, "decide_request", component_decision)
-
-
 @pytest.fixture(autouse=True)
 def reset_default_rate_limiter():
     """Reset rate-limit buckets and stale Redis handles between tests."""

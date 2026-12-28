@@ -55,10 +55,10 @@ class TestDependencyCategories:
         assert "pydantic" in parsed
         assert "redis" in parsed
         assert "qdrant-client" in parsed
-        assert "langchain" in parsed
-        assert "langgraph" in parsed
         assert "httpx" in parsed
         assert "pyjwt" in parsed
+        assert "langchain" not in parsed
+        assert "langgraph" not in parsed
 
     def test_known_dependencies_map_to_valid_categories(self) -> None:
         """Verify every entry in KNOWN_DEPENDENCIES maps to a valid DependencyCategory enum."""
@@ -131,9 +131,6 @@ class TestDependencyCategories:
             "uvicorn": "0.32.0",
             "pydantic": "2.10.0",
             "pydantic-settings": "2.6.0",
-            "langgraph": "0.2.60",
-            "langchain": "0.3.14",
-            "langchain-core": "0.3.29",
             "pyjwt": "2.10.0",
             "cryptography": "44.0.0",
             "redis": "5.2.1",
@@ -159,5 +156,5 @@ class TestDependencyCategories:
         assert "tests/integration/test_r_func_03_cache_behavior.py" in paths_redis
 
         paths_multi = get_impacted_test_paths(["qdrant-client", "langgraph"])
-        assert "tests/integration/test_agent_platform.py" in paths_multi
+        assert "tests/unit/test_orchestrator.py" in paths_multi
         assert "tests/unit/test_rag_embedding_and_points.py" in paths_multi

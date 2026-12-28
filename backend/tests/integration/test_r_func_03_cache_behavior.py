@@ -464,21 +464,52 @@ STREAM_PROMPT = "Summarize the monthly revenue trend for our online store"
 async def test_scenario_18_stream_endpoint_miss_then_exact_hit(
     async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """HTTP: identical replay must hit the cache; first request must miss."""
+    """HTTP: identical replay in a fresh conversation hits the exact cache; first request misses."""
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def _fake_stream(**_kwargs: Any):
+        yield StreamChunk(
+            delta_text="Monthly revenue grew 12% month over month.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=16,
+                output_tokens=8,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", _fake_stream
+    )
     settings = get_settings()
     monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
     tenant = unique_tenant("r03-http-stream")
     headers = auth_headers(tenant)
-    payload = {"prompt": STREAM_PROMPT, "conversation_id": f"conv-{tenant}"}
 
-    res1 = await async_client.post("/api/v1/chat/stream", headers=headers, json=payload)
+    res1 = await async_client.post(
+        "/api/v1/chat/stream",
+        headers=headers,
+        json={"prompt": STREAM_PROMPT, "conversation_id": f"conv-{tenant}-1"},
+    )
     assert res1.status_code == 200
     events1 = parse_sse_events(res1.text)
     done1 = next((d for e, d in events1 if e == "done"), None)
     assert done1 is not None, "first request did not complete"
     assert "cache_hit" not in done1, "first request reported a cache hit"
 
-    res2 = await async_client.post("/api/v1/chat/stream", headers=headers, json=payload)
+    res2 = await async_client.post(
+        "/api/v1/chat/stream",
+        headers=headers,
+        json={"prompt": STREAM_PROMPT, "conversation_id": f"conv-{tenant}-2"},
+    )
     assert res2.status_code == 200
     events2 = parse_sse_events(res2.text)
 
@@ -509,6 +540,30 @@ async def test_scenario_19_stream_endpoint_cross_tenant_isolation(
     async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """HTTP: the same prompt from another tenant must not hit the cache."""
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def _fake_stream(**_kwargs: Any):
+        yield StreamChunk(
+            delta_text="Tenant scoped revenue trend.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=16,
+                output_tokens=6,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", _fake_stream
+    )
     settings = get_settings()
     monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
     tenant_a = unique_tenant("r03-http-ten-a")
@@ -606,6 +661,30 @@ async def test_scenario_20_stream_endpoint_identity_dimension_isolation(
     no hit of any kind may occur. History changes are semantic-tier eligible
     by design (W-COST-04), so only a semantic hit is tolerated there.
     """
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def _fake_stream(**_kwargs: Any):
+        yield StreamChunk(
+            delta_text="Dimension test reply.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=16,
+                output_tokens=5,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", _fake_stream
+    )
     settings = get_settings()
     monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
     tenant = unique_tenant(f"r03-http-dim-{dimension}")

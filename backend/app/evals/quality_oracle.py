@@ -19,7 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.agent.utils.structured_output import extract_json_dict
+from app.core.structured_output import extract_json_dict
 
 # Security & Data Leakage Patterns (Invariant & Baseline requirement)
 LEAKAGE_PATTERNS = [

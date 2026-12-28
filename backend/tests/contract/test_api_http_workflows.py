@@ -17,9 +17,6 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 
-from app.agent.runtime.manager import get_agent_manager
-from app.services.resume_bridge import get_resume_bridge
-
 
 def create_token(
     sub: str = "workflow-user",
@@ -115,13 +112,12 @@ async def test_workflow_1_agent_planning_execution_and_streaming(
     assert "data:" in event_body
     assert "event:" in event_body
 
-    # Step 5: Verify Agent Telemetry via GET /api/v1/agent/metrics
-    r_metrics = await async_client.get("/api/v1/agent/metrics", headers=headers)
-    assert r_metrics.status_code == 503
-    metrics_data = r_metrics.json()
-    assert "tasks_created" not in metrics_data
-    assert "runs_started" not in metrics_data
-    assert "detail" in metrics_data
+    # Step 5: Verify paginated run listing via GET /api/v1/agent/runs
+    r_runs = await async_client.get("/api/v1/agent/runs", headers=headers)
+    assert r_runs.status_code == 200
+    runs_data = r_runs.json()
+    assert any(item["run_id"] == run_id for item in runs_data["items"])
+    assert runs_data["total"] >= 1
 
 
 # ==============================================================================
@@ -433,57 +429,32 @@ async def test_workflow_4_gateway_inference_and_finops_accounting(
 
 
 # ==============================================================================
-# Workflow 5: Human-in-the-Loop Approval & Tool Resume Bridge
+# Workflow 5: Removed Legacy Routes Stay Closed & Conversations History Works
 # ==============================================================================
 
 
 @pytest.mark.asyncio
-async def test_workflow_5_human_in_the_loop_and_tool_resume_bridge(
+async def test_workflow_5_removed_legacy_routes_and_conversations_contract(
     async_client: AsyncClient,
 ) -> None:
-    """Unbound RAM approvals/checkpoints remain unchanged through repeated HTTP attempts."""
-    from tests.fixtures.auth import subject_id
-
-    manager = get_agent_manager()
-    tenant = "contract-disabled-approval-" + uuid.uuid4().hex[:8]
+    """Removed coding/approval routes return 404; /api/v1/conversations lists tenant threads."""
+    tenant = "contract-j3-conv-" + uuid.uuid4().hex[:8]
     headers = auth_headers(tenant_id=tenant, sub="engineer-1")
-    task = manager.create_task(
-        goal="synthetic pending action",
-        tenant_id=tenant,
-        user_id=subject_id("engineer-1"),
-    )
-    run = manager.create_run(
-        task.task_id, tenant_id=tenant, user_id=subject_id("engineer-1")
-    )
-    approval = manager.approval_manager.create_request(
-        task_id=task.task_id,
-        run_id=run.run_id,
-        tenant_id=tenant,
-        tool_name="shell_execute",
-        tool_args={"command": "synthetic"},
-        reason="test",
-    )
-    before = approval.model_dump()
-    for approved in (True, False, True):
-        response = await async_client.post(
-            f"/api/v1/agent/tasks/{task.task_id}/runs/{run.run_id}/approvals/{approval.approval_id}",
-            headers=headers,
-            json={"approved": approved},
-        )
-        assert response.status_code == 503
-        assert approval.model_dump() == before
-    bridge = get_resume_bridge()
-    call_id = "contract-call-" + uuid.uuid4().hex[:8]
-    await bridge.save_checkpoint(
-        call_id=call_id, tenant_id=tenant, state_data={"synthetic": True}
-    )
-    checkpoint = await bridge.get_checkpoint(call_id)
-    for prefix in ("/api/v1/coding", "/internal/v1/coding"):
-        for _ in range(2):
-            response = await async_client.post(
-                prefix + "/tool-result",
-                headers=headers,
-                json={"call_id": call_id, "result": {}},
-            )
-            assert response.status_code == 503
-            assert await bridge.get_checkpoint(call_id) == checkpoint
+
+    for method, path in (
+        ("POST", "/api/v1/coding/tool-result"),
+        ("POST", "/internal/v1/coding/tool-result"),
+        ("POST", "/api/v1/coding/resume"),
+        ("POST", "/internal/v1/coding/resume"),
+        ("GET", "/api/v1/agent/approvals/pending"),
+        ("GET", "/api/v1/agent/metrics"),
+    ):
+        if method == "GET":
+            response = await async_client.get(path, headers=headers)
+        else:
+            response = await async_client.post(path, headers=headers, json={})
+        assert response.status_code == 404, f"Expected 404 for {method} {path}"
+
+    conv_list = await async_client.get("/api/v1/conversations", headers=headers)
+    assert conv_list.status_code == 200
+    assert conv_list.json()["items"] == []

@@ -18,7 +18,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.api.v1.api import api_router
-from app.api.v1.endpoints import coding, gateway
+from app.api.v1.endpoints import gateway
 from app.api.v1.endpoints.health import (
     HealthResponse,
     check_health,
@@ -262,11 +262,6 @@ def create_application() -> FastAPI:
         gateway.router, prefix="/v1", tags=["OpenAI Compatible AI Gateway"]
     )
 
-    # Mount ADR-001 Internal Coding Resume Bridge (/internal/v1/coding/resume)
-    app.include_router(
-        coding.router, prefix="/internal/v1/coding", tags=["Internal Coding Bridge"]
-    )
-
     def custom_openapi() -> dict[str, Any]:
         """Generate custom OpenAPI schema with FinnApiGo security schemes."""
         if app.openapi_schema:
@@ -286,7 +281,13 @@ def create_application() -> FastAPI:
                     "name": "Chat",
                     "description": (
                         "Server-Sent Events (SSE) streaming chat endpoints "
-                        "powered by LangGraph"
+                        "powered by the Canonical AI Orchestrator"
+                    ),
+                },
+                {
+                    "name": "Conversations",
+                    "description": (
+                        "Persistent tenant- and owner-scoped chat thread history"
                     ),
                 },
                 {

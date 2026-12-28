@@ -34,8 +34,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from pydantic import BaseModel
 
-from app.agent.memory.base import MemoryEntry, MemoryScope
 from app.main import app
 from app.optimizer.bpe_tokenizer import (
     ContextBudgetExceededError,
@@ -48,6 +48,23 @@ from app.rag.models import (
     DocumentChunk,
 )
 from app.rag.pipeline import RAGPipeline
+
+
+class MemoryEntry(BaseModel):
+    key: str
+    value: str
+    tenant_id: str = ""
+    scope: str = "verified"
+    verified: bool = True
+    expires_at: float | None = None
+    metadata: dict[str, Any] = {}
+
+
+class MemoryScope:
+    VERIFIED = "verified"
+    EPISODIC = "episodic"
+    LONG_TERM = "long_term"
+    SHORT_TERM = "short_term"
 
 
 @pytest.fixture

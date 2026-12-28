@@ -10,15 +10,14 @@ Verifies:
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
-from app.agent.backends.base import AgentMessage, BackendRequest
-from app.agent.backends.jakeai import JakeAIBackend
 from app.api.v1.endpoints.chat import generate_chat_stream
 from app.core.context import TenantContext
 from app.optimizer.context_optimizer import ContextOptimizer, WorkloadType
+from app.providers.base import ProviderCacheTelemetry, StreamChunk
 from app.rag.context_selector import ContextSelector, RetrievalCompressionResult
 from app.rag.models import DocumentChunk
 
@@ -136,10 +135,30 @@ async def test_live_chat_stream_compression_accounting() -> None:
         "Company picnic is postponed until further notice. Please do not reply.\n"
     )
 
+    async def fake_stream(**_kwargs):
+        yield StreamChunk(
+            delta_text="Operating margin is 28.5%.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=40,
+                output_tokens=10,
+                actual_cost_usd=0.0001,
+            ),
+        )
+
     events: list[str] = []
-    with patch(
-        "app.optimizer.token_accounting.TokenAccounting.record_transaction"
-    ) as mock_record:
+    with (
+        patch(
+            "app.orchestrator.engine.call_upstream_llm_stream_chunks",
+            side_effect=fake_stream,
+        ),
+        patch(
+            "app.optimizer.token_accounting.TokenAccounting.record_transaction"
+        ) as mock_record,
+    ):
         from app.optimizer.token_accounting import TokenUsageRecord
 
         mock_record.return_value = TokenUsageRecord(
@@ -172,39 +191,3 @@ async def test_live_chat_stream_compression_accounting() -> None:
     telemetry_events = [e for e in events if "event: telemetry" in e]
     assert len(telemetry_events) == 1
     assert "tokens_saved" in telemetry_events[0]
-
-
-@pytest.mark.asyncio
-async def test_jakeai_backend_compression_integration() -> None:
-    """Verify JakeAIBackend optimizes combined prompt before invoking upstream LLM."""
-    backend = JakeAIBackend(default_model="gemini-1.5-flash")
-    req = BackendRequest(
-        messages=[
-            AgentMessage(
-                role="user",
-                content="Here is my code context:\n```python\nimport os\ndef a():\n    pass\n```\nAll rights reserved. Copyright 2026.",
-            ),
-            AgentMessage(
-                role="assistant", content="Acknowledged. All rights reserved."
-            ),
-            AgentMessage(role="user", content="How does function a work?"),
-        ],
-        tenant_id="tenant-test",
-    )
-
-    with patch(
-        "app.agent.backends.jakeai.call_upstream_llm_detailed", new_callable=AsyncMock
-    ) as mock_call:
-        mock_call.return_value = {
-            "content": "Function a is a stub.",
-            "model": "gemini-1.5-flash",
-            "provider": "google",
-            "prompt_tokens": 50,
-            "completion_tokens": 10,
-        }
-
-        resp = await backend.generate(req)
-        assert resp.content == "Function a is a stub."
-        assert mock_call.called
-        call_prompt = mock_call.call_args.kwargs["prompt"]
-        assert "all rights reserved" not in call_prompt.lower()

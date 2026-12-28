@@ -264,3 +264,86 @@ async def test_all_eight_tables_postgres_roundtrip_and_dashboard_kpis() -> None:
     assert data["total_cost_usd"] == pytest.approx(0.0045, abs=1e-6)
     assert data["total_agent_runs"] == 1
     assert data["total_rag_documents"] == 1
+
+
+async def test_j3_agent_runs_and_conversations_restart_and_owner_isolation() -> None:
+    """Verify agent runs and conversations survive engine restart and enforce owner/tenant isolation."""
+    tenant_a = f"pg-j3-a-{uuid.uuid4().hex[:8]}"
+    tenant_b = f"pg-j3-b-{uuid.uuid4().hex[:8]}"
+    conv_id = uuid.uuid4()
+    task_id = uuid.uuid4()
+
+    async with get_db_session() as session:
+        conv_repo = ConversationRepository(session)
+        await conv_repo.create_conversation(
+            tenant_a,
+            user_id="owner-1",
+            title="Private Thread",
+            model="gemini-1.5-flash",
+            conversation_id=conv_id,
+        )
+        await conv_repo.add_message(
+            tenant_a,
+            conversation_id=conv_id,
+            role="user",
+            content="hello postgres",
+        )
+        run_repo = AgentRunRepository(session)
+        run = await run_repo.create_run(
+            tenant_a,
+            task_id=task_id,
+            owner_user_id="owner-1",
+            title="Private Run",
+            prompt="check isolation",
+            model="gemini-1.5-flash",
+            status="completed",
+        )
+        run_id = run.id
+
+    # Simulate process restart
+    await close_db_engine()
+
+    owner_headers = {
+        "Authorization": f"Bearer {create_test_jwt(sub='owner-1', tenant_id=tenant_a, roles=['tenant_admin'], permissions=FULL_TEST_PERMISSIONS)}"
+    }
+    peer_headers = {
+        "Authorization": f"Bearer {create_test_jwt(sub='peer-2', tenant_id=tenant_a, roles=['tenant_admin'], permissions=FULL_TEST_PERMISSIONS)}"
+    }
+    foreign_headers = _auth_headers(tenant_b)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # Owner sees both conversation and run after restart.
+        r_convs = await client.get("/api/v1/conversations", headers=owner_headers)
+        assert r_convs.status_code == 200
+        assert any(c["id"] == str(conv_id) for c in r_convs.json()["items"])
+
+        r_msgs = await client.get(
+            f"/api/v1/conversations/{conv_id}/messages", headers=owner_headers
+        )
+        assert r_msgs.status_code == 200
+        assert r_msgs.json()["items"][0]["content"] == "hello postgres"
+
+        r_runs = await client.get("/api/v1/agent/runs", headers=owner_headers)
+        assert r_runs.status_code == 200
+        assert any(r["run_id"] == str(run_id) for r in r_runs.json()["items"])
+
+        # Same-tenant non-owner and foreign tenant see nothing.
+        r_peer_runs = await client.get("/api/v1/agent/runs", headers=peer_headers)
+        assert r_peer_runs.status_code == 200
+        assert not any(r["run_id"] == str(run_id) for r in r_peer_runs.json()["items"])
+        r_peer_msgs = await client.get(
+            f"/api/v1/conversations/{conv_id}/messages", headers=peer_headers
+        )
+        assert r_peer_msgs.status_code == 404
+
+        r_foreign_runs = await client.get("/api/v1/agent/runs", headers=foreign_headers)
+        assert r_foreign_runs.status_code == 200
+        assert not any(
+            r["run_id"] == str(run_id) for r in r_foreign_runs.json()["items"]
+        )
+        r_foreign_msgs = await client.get(
+            f"/api/v1/conversations/{conv_id}/messages", headers=foreign_headers
+        )
+        assert r_foreign_msgs.status_code == 404

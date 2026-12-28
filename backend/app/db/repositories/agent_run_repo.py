@@ -115,11 +115,65 @@ class AgentRunRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_run_for_owner(
+        self,
+        tenant_id: str,
+        run_id: uuid.UUID,
+        *,
+        owner_user_id: str,
+        task_id: uuid.UUID | None = None,
+    ) -> AgentRunModel | None:
+        """Fetch a run strictly scoped by tenant_id, owner_user_id, and optional task_id."""
+        if not tenant_id:
+            raise ValueError("tenant_id is required")
+        stmt = select(AgentRunModel).where(
+            AgentRunModel.tenant_id == tenant_id,
+            AgentRunModel.owner_user_id == owner_user_id,
+            AgentRunModel.id == run_id,
+        )
+        if task_id is not None:
+            stmt = stmt.where(AgentRunModel.task_id == task_id)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def list_runs_by_task(
+        self,
+        tenant_id: str,
+        *,
+        task_id: uuid.UUID,
+        owner_user_id: str | None = None,
+    ) -> list[AgentRunModel]:
+        """List runs belonging to a task_id ordered newest-first."""
+        if not tenant_id:
+            raise ValueError("tenant_id is required")
+        stmt = select(AgentRunModel).where(
+            AgentRunModel.tenant_id == tenant_id,
+            AgentRunModel.task_id == task_id,
+        )
+        if owner_user_id is not None:
+            stmt = stmt.where(AgentRunModel.owner_user_id == owner_user_id)
+        stmt = stmt.order_by(AgentRunModel.created_at.desc())
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def is_cancel_requested(self, tenant_id: str, run_id: uuid.UUID) -> bool:
+        """Return True when cooperative cancellation has been requested for run_id."""
+        if not tenant_id:
+            raise ValueError("tenant_id is required")
+        stmt = select(AgentRunModel.cancel_requested).where(
+            AgentRunModel.tenant_id == tenant_id,
+            AgentRunModel.id == run_id,
+        )
+        result = await self.session.execute(stmt)
+        val = result.scalar_one_or_none()
+        return bool(val)
+
     async def list_runs(
         self,
         tenant_id: str,
         *,
         owner_user_id: str | None = None,
+        status: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[AgentRunModel]:
@@ -129,6 +183,8 @@ class AgentRunRepository:
         stmt = select(AgentRunModel).where(AgentRunModel.tenant_id == tenant_id)
         if owner_user_id is not None:
             stmt = stmt.where(AgentRunModel.owner_user_id == owner_user_id)
+        if status is not None:
+            stmt = stmt.where(AgentRunModel.status == status)
         stmt = (
             stmt.order_by(AgentRunModel.created_at.desc())
             .offset(max(0, offset))
@@ -241,11 +297,21 @@ class AgentRunRepository:
         await self.session.commit()
         return int(result.rowcount or 0) == 1
 
-    async def count_runs(self, tenant_id: str) -> int:
-        """Count total agent runs owned by tenant_id."""
+    async def count_runs(
+        self,
+        tenant_id: str,
+        *,
+        owner_user_id: str | None = None,
+        status: str | None = None,
+    ) -> int:
+        """Count total agent runs matching tenant/owner/status filters."""
         if not tenant_id:
             raise ValueError("tenant_id is required")
         stmt = select(func.count(AgentRunModel.id)).where(
             AgentRunModel.tenant_id == tenant_id
         )
+        if owner_user_id is not None:
+            stmt = stmt.where(AgentRunModel.owner_user_id == owner_user_id)
+        if status is not None:
+            stmt = stmt.where(AgentRunModel.status == status)
         return int((await self.session.execute(stmt)).scalar() or 0)

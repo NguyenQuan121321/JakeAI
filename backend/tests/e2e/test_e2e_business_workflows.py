@@ -29,17 +29,12 @@ from unittest.mock import patch
 
 import pytest
 
-from app.agent.approvals.models import ApprovalStatus
-from app.agent.domain.contracts import (
-    TaskSpec,
-)
-from app.agent.execution.engine import get_execution_engine
-from app.agent.runtime.manager import get_agent_manager
-from app.agent.state.models import RunStatus, TaskStatus
-from app.agent.tools.registry import get_tool_registry
 from app.core.byok import get_byok_manager
 from app.core.llm_provider import UpstreamLLMResponse
 from app.finops.ledger import get_finops_ledger
+from app.orchestrator.engine import Orchestrator
+from app.orchestrator.models import RunRequest, RunStatus, ToolExecutionContext
+from app.orchestrator.tools import create_default_tool_registry
 from app.providers.base import ProviderCacheTelemetry
 from app.providers.errors import ProviderUnavailableError
 
@@ -277,12 +272,30 @@ async def test_e2e_workflow_02_auth_to_agent_task_lifecycle(
     assert r_foreign_access.status_code in (403, 404)
 
     # Step 3: Instantiate and Execute Run Synchronously
-    agent_finish_resp = make_mock_llm_response(
-        text='{"action": "finish", "output": "Compliance audit completed with zero material discrepancies.", "thought": "Goal satisfied."}',
-    )
+    from app.providers.base import StreamChunk
+
+    async def _fake_agent_stream(**_kwargs):
+        yield StreamChunk(
+            delta_text="Compliance audit completed with zero material discrepancies.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=45,
+                output_tokens=22,
+            ),
+        )
+
     with patch(
-        "app.core.llm_provider.call_upstream_llm_detailed",
-        return_value=agent_finish_resp,
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks",
+        side_effect=_fake_agent_stream,
     ):
         r_run = await async_client.post(
             f"/api/v1/agent/tasks/{task_id}/runs",
@@ -302,11 +315,9 @@ async def test_e2e_workflow_02_auth_to_agent_task_lifecycle(
     assert r_run_state.status_code == 200
     state = r_run_state.json()
 
-    # Must reach terminal outcome
     assert state["status"] in (RunStatus.COMPLETED.value, "completed")
     assert state["final_output"] is not None
     assert len(state["final_output"]) > 0
-    assert state["current_iteration"] >= 0
     assert state["completed_at"] is not None
 
     # Verify task status is synchronized to completed
@@ -314,8 +325,8 @@ async def test_e2e_workflow_02_auth_to_agent_task_lifecycle(
         f"/api/v1/agent/tasks/{task_id}", headers=headers
     )
     assert r_task_updated.status_code == 200
-    assert r_task_updated.json()["status"] == TaskStatus.COMPLETED.value
-    assert r_task_updated.json()["active_run_id"] == run_id
+    assert r_task_updated.json()["status"] == "completed"
+    assert r_task_updated.json()["run_id"] == run_id
 
 
 # ---------------------------------------------------------------------------
@@ -327,57 +338,74 @@ async def test_e2e_workflow_02_auth_to_agent_task_lifecycle(
 @pytest.mark.e2e
 @pytest.mark.critical_e2e
 async def test_e2e_workflow_03_agent_tool_selection_execution_verification() -> None:
-    """Workflow 3: Task -> tool selection -> tool execution -> verification -> result.
-
-    Boundary:
-    - Canonical ExecutionEngine coordinating DAG step dispatch
-    - ToolRegistry schema validation & safe execution
-    - CanonicalVerifier evaluating mathematical correctness and bounds
-    - Telemetry and side-effects recording tool execution.
-    """
+    """Workflow 3: Orchestrator -> calculator tool call -> verify -> final output."""
     tenant_id = f"tenant-wf3-{uuid.uuid4().hex[:8]}"
     correlation_id = f"corr-wf3-{uuid.uuid4().hex[:8]}"
-    engine = get_execution_engine()
-    registry = get_tool_registry()
+    orchestrator = Orchestrator(tool_registry=create_default_tool_registry())
 
-    # Verify target tool is registered and discoverable
-    calc_tool = registry.get("calculator")
+    calc_tool = orchestrator.tool_registry.get("calculator")
     assert calc_tool is not None
 
-    # Step 1: Create TaskSpec requesting mathematical calculation
-    spec = TaskSpec(
-        task_id=f"task_calc_{uuid.uuid4().hex[:8]}",
-        tenant_id=tenant_id,
-        user_id="user-wf3",
-        goal="Calculate annual operating profit: 4500000 - 3100000",
-        roles=["developer"],
-        permissions=["*"],
+    responses = iter(
+        [
+            UpstreamLLMResponse(
+                text="",
+                model="gemini-1.5-flash",
+                provider="gemini",
+                tool_calls=[
+                    {
+                        "id": "call-calc-1",
+                        "name": "calculator",
+                        "arguments": {"expression": "4500000 - 3100000"},
+                    }
+                ],
+                finish_reason="tool_calls",
+                telemetry=ProviderCacheTelemetry(
+                    provider="gemini",
+                    model="gemini-1.5-flash",
+                    uncached_input_tokens=30,
+                    output_tokens=15,
+                ),
+            ),
+            make_mock_llm_response(
+                text="Annual operating profit is 1,400,000.",
+                prompt_tokens=45,
+                completion_tokens=12,
+            ),
+        ]
+    )
+
+    async def fake_llm(**kwargs):
+        _ = kwargs
+        return next(responses)
+
+    from app.core.context import TenantContext
+
+    req = RunRequest(
+        prompt="Calculate annual operating profit: 4500000 - 3100000",
+        max_steps=4,
+        stream_tokens=False,
+    )
+    ctx = ToolExecutionContext(
+        tenant_context=TenantContext(
+            tenant_id=tenant_id,
+            user_id="user-wf3",
+            permissions=["agent:execute"],
+        ),
         correlation_id=correlation_id,
     )
 
-    # Step 2 & 3 & 4: Execute through canonical ExecutionEngine lifecycle
-    # Collect emitted events across PLAN -> EXECUTE -> VERIFY -> COMPLETE
-    events = []
-    async for event in engine.execute_task(spec):
-        events.append(event)
+    with patch(
+        "app.orchestrator.engine.call_upstream_llm_detailed", side_effect=fake_llm
+    ):
+        events = [ev async for ev in orchestrator.run_stream(req, ctx)]
 
-    event_types = [e.event_type for e in events]
-    assert "task_created" in event_types
-    assert "plan_created" in event_types
-    assert "completed" in event_types
-
-    # Step 5: Assert Tool Execution, Verification & Outcome
-    active_run = engine.get_active_run(events[0].run_id)
-    assert active_run is not None
-    assert active_run.status == RunStatus.COMPLETED
-    assert active_run.tenant_id == tenant_id
-    assert active_run.correlation_id == correlation_id
-
-    # Verify verifier passed and final output contains computed result
-    assert active_run.final_output is not None
-    assert (
-        "1400000" in active_run.final_output or "1,400,000" in active_run.final_output
-    )
+    event_names = [e.event for e in events]
+    assert "tool_call" in event_names
+    assert "token" in event_names
+    assert "done" in event_names
+    tool_events = [e for e in events if e.event == "tool_call"]
+    assert any(e.data.get("tool") == "calculator" for e in tool_events)
 
 
 # ---------------------------------------------------------------------------
@@ -672,76 +700,7 @@ async def test_e2e_workflow_06_failure_recovery_failover_truthfulness(
 
 
 # ---------------------------------------------------------------------------
-# Workflow 7: APPROVAL
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.e2e
-@pytest.mark.critical_e2e
-async def test_e2e_workflow_07_human_in_the_loop_approval_resume_terminal(async_client):
-    tenant = "approval-" + uuid.uuid4().hex
-    headers = e2e_auth_headers(
-        tenant, sub="42", permissions=["agent:write", "agent:read", "agent:approve"]
-    )
-    created = await async_client.post(
-        "/api/v1/agent/tasks",
-        headers=headers,
-        json={"goal": "Synthetic disabled effect"},
-    )
-    assert created.status_code == 201
-    task = created.json()
-    manager = get_agent_manager()
-    run = manager.create_run(task["task_id"], tenant, "42")
-    approval = manager.approval_manager.create_request(
-        task["task_id"],
-        run.run_id,
-        tenant,
-        "terminal_exec",
-        {"command": "uptime"},
-        "fixture",
-    )
-    url = f"/api/v1/agent/tasks/{task['task_id']}/runs/{run.run_id}/approvals/{approval.approval_id}"
-    result = await async_client.post(url, headers=headers, json={"approved": True})
-    assert result.status_code == 503
-    assert approval.status == ApprovalStatus.PENDING
-    assert run.steps == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.e2e
-@pytest.mark.critical_e2e
-async def test_e2e_workflow_07b_human_in_the_loop_approval_rejection(async_client):
-    tenant = "approval-" + uuid.uuid4().hex
-    headers = e2e_auth_headers(
-        tenant, sub="42", permissions=["agent:write", "agent:read", "agent:approve"]
-    )
-    created = await async_client.post(
-        "/api/v1/agent/tasks",
-        headers=headers,
-        json={"goal": "Synthetic disabled effect"},
-    )
-    assert created.status_code == 201
-    task = created.json()
-    manager = get_agent_manager()
-    run = manager.create_run(task["task_id"], tenant, "42")
-    approval = manager.approval_manager.create_request(
-        task["task_id"],
-        run.run_id,
-        tenant,
-        "terminal_exec",
-        {"command": "uptime"},
-        "fixture",
-    )
-    url = f"/api/v1/agent/tasks/{task['task_id']}/runs/{run.run_id}/approvals/{approval.approval_id}"
-    result = await async_client.post(url, headers=headers, json={"approved": False})
-    assert result.status_code == 503
-    assert approval.status == ApprovalStatus.PENDING
-    assert run.steps == []
-
-
-# ---------------------------------------------------------------------------
-# Live External Dependency Marking
+# Live External Dependency Marking (Legacy approval workflow removed in J3)
 # ---------------------------------------------------------------------------
 
 

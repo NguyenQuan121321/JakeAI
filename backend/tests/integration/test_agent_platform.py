@@ -1,70 +1,26 @@
-"""Comprehensive unit, integration, and contract tests for Phase 08 — JakeAI-Agent Platform.
+"""Integration tests for the Phase J3 Canonical AI Orchestrator HTTP endpoints.
 
 Covers:
-1. Agent Backends (JakeAIBackend, DirectProviderBackend, ExternalAgentBackend)
-2. Tool Registry, Risk Policies & Builtins (ReadFileTool, SearchSymbolsTool, CalculatorTool, SystemTimeTool, MockDangerousShellTool)
-3. Safe Local Sandbox (command allowlist, directory escape prevention, file read/write limits)
-4. State & Tenant-Isolated Checkpointing (save, restore, cross-tenant isolation negative proofs)
-5. Multi-Tenant Memory Architecture (Short-term bounded FIFO, Long-term episodic memory)
-6. Server-side Human-in-the-Loop Approvals (pause, resume upon approval, rejection adaptation)
-7. Bounded Planning & Multi-step Workflow Engine
-8. Autonomous Execution Loop (events, cooperative cancellation, iteration ceilings)
-9. FastAPI Endpoints & Contract Enforcement (/tasks, /runs, /events, /cancel, /approvals, /metrics)
-J02 boundary classification: tests explicitly marked component_decision_store
-start from synthetic pre-decided RAM records to exercise orchestration only.
-They do not establish approval authority, durable consume, or worker race safety.
-Actual HTTP decisions remain unavailable and have separate denial regressions.
+1. Task creation, retrieval, and cross-tenant isolation
+2. Run creation (sync & async), status retrieval, and cooperative cancellation
+3. Paginated GET /api/v1/agent/runs listing scoped by tenant and owner
+4. SSE event streaming replay for terminal runs
+5. Removal of superseded /approvals/pending and /metrics routes (404)
 """
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from fastapi import status
-from httpx import AsyncClient, Response
+
+from app.orchestrator.models import RunStatus
+from app.providers.base import ProviderCacheTelemetry, StreamChunk
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-
-from app.agent.approvals.manager import ApprovalManager
-from app.agent.approvals.models import ApprovalDecision, ApprovalStatus
-from app.agent.backends.base import (
-    AgentBackendInterface,
-    AgentMessage,
-    AgentToolCall,
-    BackendRequest,
-    BackendResponse,
-    BackendStreamChunk,
-)
-from app.agent.backends.direct_provider import DirectProviderBackend
-from app.agent.backends.external_agent import ExternalAgentBackend
-from app.agent.backends.jakeai import JakeAIBackend
-from app.agent.execution.sandbox import LocalSafeSandbox
-from app.agent.memory.manager import AgentMemoryManager
-from app.agent.memory.short_term import ShortTermMemory
-from app.agent.planning.models import NextActionType
-from app.agent.planning.planner import BoundedPlanner
-from app.agent.runtime.loop import AgentExecutionLoop
-from app.agent.runtime.models import AgentConfig, AgentRunEvent
-from app.agent.state.checkpoint import CheckpointManager
-from app.agent.state.models import (
-    RunState,
-    RunStatus,
-    TaskState,
-    TaskStatus,
-)
-from app.agent.tools.base import ToolRiskLevel
-from app.agent.tools.registry import get_tool_registry
-
-# R-ARCH-03: app.agent.workflows (test-only WorkflowEngine duplicate) removed.
-# See tests/test_r_arch_03_duplicate_abstractions.py.
-
-# ---------------------------------------------------------------------------
-# Test Auth Helpers
-# ---------------------------------------------------------------------------
+    from httpx import AsyncClient
 
 
 def generate_agent_jwt(
@@ -77,609 +33,36 @@ def generate_agent_jwt(
     from tests.fixtures.auth import FULL_TEST_PERMISSIONS
     from tests.fixtures.auth import create_test_jwt as v1_fixture_jwt
 
-    token = v1_fixture_jwt(
+    return v1_fixture_jwt(
         sub=sub,
         tenant_id=tenant_id,
         roles=roles if roles is not None else ["tenant_admin"],
         permissions=permissions if permissions is not None else FULL_TEST_PERMISSIONS,
         expires_in=expires_in,
     )
-    return token
 
 
-# ===========================================================================
-# 1. Agent Backends Tests
-# ===========================================================================
-
-
-@pytest.mark.asyncio
-async def test_jakeai_backend_text_response() -> None:
-    backend = JakeAIBackend()
-    with patch(
-        "app.agent.backends.jakeai.call_upstream_llm_detailed",
-        new_callable=AsyncMock,
-    ) as mock_llm:
-        mock_llm.return_value = {
-            "content": "Analysis complete.",
-            "prompt_tokens": 50,
-            "completion_tokens": 20,
-            "total_tokens": 70,
-            "model": "gpt-4o-mini",
-            "cost_usd": 0.0001,
-        }
-        req = BackendRequest(
-            messages=[AgentMessage(role="user", content="Analyze portfolio")],
-            tenant_id="tenant-alpha",
+def _mock_finish_stream(text: str = "Task achieved successfully."):
+    async def _gen(**_kwargs: Any):
+        yield StreamChunk(
+            delta_text=text,
+            model="gemini-1.5-flash",
+            provider="gemini",
         )
-        resp = await backend.generate(req)
-        assert resp.content == "Analysis complete."
-        assert resp.input_tokens == 50
-        assert resp.output_tokens == 20
-        assert resp.cost_usd == 0.0001
-        assert resp.finish_reason == "stop"
-
-
-@pytest.mark.asyncio
-async def test_jakeai_backend_tool_calls_response() -> None:
-    backend = JakeAIBackend()
-    tool_call_json = {
-        "action": "tool_call",
-        "tool_name": "read_file",
-        "arguments": {"file_path": "README.md"},
-        "thought": "Need to read readme",
-    }
-    with patch(
-        "app.agent.backends.jakeai.call_upstream_llm_detailed",
-        new_callable=AsyncMock,
-    ) as mock_llm:
-        mock_llm.return_value = {
-            "content": f"```json\n{json.dumps(tool_call_json)}\n```",
-            "prompt_tokens": 40,
-            "completion_tokens": 25,
-            "total_tokens": 65,
-            "model": "gpt-4o",
-            "cost_usd": 0.0002,
-        }
-        req = BackendRequest(
-            messages=[AgentMessage(role="user", content="Read README.md")],
-            tenant_id="tenant-alpha",
-        )
-        resp = await backend.generate(req)
-        assert len(resp.tool_calls) == 1
-        assert resp.tool_calls[0].tool_name == "read_file"
-        assert resp.tool_calls[0].arguments == {"file_path": "README.md"}
-        assert resp.finish_reason == "tool_calls"
-
-
-@pytest.mark.asyncio
-async def test_jakeai_backend_streaming() -> None:
-    backend = JakeAIBackend()
-    with patch(
-        "app.agent.backends.jakeai.call_upstream_llm_detailed",
-        new_callable=AsyncMock,
-    ) as mock_llm:
-        mock_llm.return_value = {
-            "content": "Chunk1 Chunk2 Chunk3",
-            "prompt_tokens": 10,
-            "completion_tokens": 15,
-            "total_tokens": 25,
-            "model": "gpt-4o",
-            "cost_usd": 0.00005,
-        }
-        req = BackendRequest(
-            messages=[AgentMessage(role="user", content="Stream this")],
-            tenant_id="tenant-alpha",
-        )
-        stream_chunks = [
-            chunk.delta_content async for chunk in backend.generate_stream(req)
-        ]
-        assert len(stream_chunks) > 0
-        assert "".join(stream_chunks) == "Chunk1 Chunk2 Chunk3"
-
-
-@pytest.mark.asyncio
-async def test_direct_provider_backend_openai_compatible() -> None:
-    backend = DirectProviderBackend(
-        provider="openai",
-        api_key="sk-test-secret-key-12345",
-        default_model="gpt-4o-mini",
-    )
-    mock_response = Response(
-        status_code=200,
-        json={
-            "choices": [
-                {
-                    "message": {
-                        "content": "Direct provider answer",
-                        "tool_calls": [],
-                    },
-                    "finish_reason": "stop",
-                }
-            ],
-            "usage": {"prompt_tokens": 20, "completion_tokens": 22},
-        },
-    )
-    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
-        mock_post.return_value = mock_response
-        req = BackendRequest(
-            messages=[AgentMessage(role="user", content="Hello")],
-            tenant_id="tenant-alpha",
-        )
-        resp = await backend.generate(req)
-        assert resp.content == "Direct provider answer"
-        assert resp.input_tokens == 20
-        assert resp.output_tokens == 22
-
-
-@pytest.mark.asyncio
-async def test_direct_provider_backend_missing_key() -> None:
-    backend = DirectProviderBackend(
-        provider="openai",
-        api_key=None,
-    )
-    req = BackendRequest(
-        messages=[AgentMessage(role="user", content="Test")],
-        tenant_id="tenant-alpha",
-    )
-    resp = await backend.generate(req)
-    assert resp.finish_reason == "error_missing_credentials"
-
-
-@pytest.mark.asyncio
-async def test_external_agent_backend_dispatch() -> None:
-    backend = ExternalAgentBackend(endpoint_url="http://external-agent/api/execute")
-    mock_response = Response(
-        status_code=200,
-        json={
-            "content": "External agent task completed",
-            "tool_calls": [],
-            "tokens_consumed": 120,
-            "cost_usd": 0.002,
-        },
-    )
-    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
-        mock_post.return_value = mock_response
-        req = BackendRequest(
-            messages=[AgentMessage(role="user", content="Delegate this")],
-            tenant_id="tenant-alpha",
-        )
-        resp = await backend.generate(req)
-        assert resp.content == "External agent task completed"
-        assert resp.cost_usd == 0.002
-
-
-# ===========================================================================
-# 2. Tool Registry, Risk Policies & Sandbox Tests
-# ===========================================================================
-
-
-def test_tool_registry_and_policy() -> None:
-    registry = get_tool_registry()
-
-    assert registry.get("read_file") is not None
-    assert registry.get("search_symbols") is not None
-    assert registry.get("calculator") is not None
-    assert registry.get("system_time") is not None
-    # Fake banking and mock dangerous shell tools must not be registered in production.
-    assert registry.get("terminal_exec") is None
-    assert registry.get("get_account_balance") is None
-    assert registry.get("list_transactions") is None
-    assert registry.get("get_tenant_limits") is None
-
-    safe_tool = registry.get("read_file")
-    assert safe_tool is not None
-    assert safe_tool.metadata.risk_level == ToolRiskLevel.READ_ONLY
-
-
-@pytest.mark.asyncio
-async def test_local_safe_sandbox_file_and_commands(tmp_path: Any) -> None:
-    sandbox = LocalSafeSandbox(sandbox_root=str(tmp_path))
-
-    # File safe write and read
-    await sandbox.write_file("sub/test.txt", "JakeAI Safe Content")
-    content = await sandbox.read_file("sub/test.txt")
-    assert content == "JakeAI Safe Content"
-
-    # Directory traversal defense
-    with pytest.raises(PermissionError, match=r"Path traversal rejected"):
-        await sandbox.read_file("../../outside.txt")
-
-    with pytest.raises(PermissionError, match=r"Path traversal rejected"):
-        await sandbox.write_file("../../../bad.txt", "evil")
-
-    # Command execution in sandbox
-    import shutil
-
-    py_bin = "python" if shutil.which("python") else "python3"
-    res = await sandbox.run_command([py_bin, "-c", "print('JakeAI Sandbox Test')"])
-    assert res.returncode == 0
-    assert "JakeAI Sandbox Test" in res.output
-
-    # Blocked forbidden command (e.g. format, rm)
-    res_rm = await sandbox.run_command(["rm", "-rf", "/"])
-    assert res_rm.success is False
-    assert res_rm.returncode == 126
-    assert "not permitted" in (res_rm.error or "")
-
-    res_format = await sandbox.run_command(["format", "C:"])
-    assert res_format.success is False
-    assert res_format.returncode == 126
-
-
-# ===========================================================================
-# 3. State & Checkpoint Tenant Isolation Tests
-# ===========================================================================
-
-
-@pytest.mark.asyncio
-async def test_state_and_checkpoint_tenant_isolation() -> None:
-    ckpt_mgr = CheckpointManager()
-
-    run_alpha = RunState(
-        run_id="run_alpha_01",
-        task_id="task_alpha_01",
-        tenant_id="tenant-alpha",
-        user_id="user_alpha",
-        status=RunStatus.RUNNING,
-        current_iteration=3,
-    )
-    mem_alpha = [{"role": "user", "content": "Alpha confidential prompt"}]
-
-    # Save checkpoint for Alpha
-    cp_id = await ckpt_mgr.save_checkpoint(run_alpha, mem_alpha)
-
-    # Positive test: Alpha restores Alpha's checkpoint
-    restored = await ckpt_mgr.get_checkpoint(cp_id, tenant_id="tenant-alpha")
-    assert restored is not None
-    assert restored.tenant_id == "tenant-alpha"
-    assert restored.current_iteration == 3
-    assert (
-        restored.short_term_memory_snapshot[0]["content"] == "Alpha confidential prompt"
-    )
-
-    # Negative test: Beta cannot access Alpha's checkpoint
-    with pytest.raises(PermissionError, match=r"Tenant mismatch"):
-        await ckpt_mgr.get_checkpoint(cp_id, tenant_id="tenant-beta")
-
-
-# ===========================================================================
-# 4. Multi-Tenant Memory Architecture Tests
-# ===========================================================================
-
-
-def test_short_term_memory_sliding_window() -> None:
-    stm = ShortTermMemory(max_entries=3)
-    stm.add_message(AgentMessage(role="user", content="Msg 1"))
-    stm.add_message(AgentMessage(role="assistant", content="Msg 2"))
-    stm.add_message(AgentMessage(role="user", content="Msg 3"))
-    stm.add_message(AgentMessage(role="assistant", content="Msg 4"))
-
-    messages = stm.get_messages()
-    assert len(messages) == 3
-    assert messages[0].content == "Msg 2"
-    assert messages[1].content == "Msg 3"
-    assert messages[2].content == "Msg 4"
-
-
-@pytest.mark.asyncio
-async def test_long_term_memory_tenant_isolation() -> None:
-    mgr = AgentMemoryManager()
-
-    mgr.remember_episodic(
-        tenant_id="tenant-alpha",
-        key="strategy",
-        value="Alpha corporate merger details",
-        user_id="user_a",
-        summary="merger",
-    )
-    mgr.remember_episodic(
-        tenant_id="tenant-beta",
-        key="strategy",
-        value="Beta hedge fund portfolio",
-        user_id="user_b",
-        summary="hedge fund",
-    )
-
-    # Query Alpha
-    res_alpha = mgr.recall_relevant("tenant-alpha", query_key="strategy")
-    assert len(res_alpha) == 1
-    assert "Alpha corporate merger" in str(res_alpha[0].value)
-
-    # Query Beta
-    res_beta = mgr.recall_relevant("tenant-beta", query_key="strategy")
-    assert len(res_beta) == 1
-    assert "Beta hedge fund" in str(res_beta[0].value)
-
-    # Cross-tenant negative test: search non-existent in Alpha
-    assert len(mgr.recall_relevant("tenant-alpha", query_key="unknown")) == 0
-
-
-# ===========================================================================
-# 5. Human-in-the-Loop Approvals Tests
-# ===========================================================================
-
-
-@pytest.mark.asyncio
-async def test_approval_manager_flow_and_isolation() -> None:
-    manager = ApprovalManager()
-    record = manager.create_request(
-        task_id="task",
-        run_id="run",
-        tenant_id="a",
-        tool_name="terminal_exec",
-        tool_args={"command": "npm install"},
-        reason="dangerous",
-    )
-    assert manager.list_pending("b") == []
-    for tenant in ("a", "b"):
-        for approved in (True, False):
-            with pytest.raises(PermissionError, match="Durable bound approval"):
-                manager.decide(
-                    record.approval_id,
-                    ApprovalDecision(approved=approved),
-                    tenant,
-                    "42",
-                )
-            assert record.status == ApprovalStatus.PENDING
-            assert record.decided_by is None
-
-
-# ===========================================================================
-# 6. Bounded Planner & Workflow Engine Tests
-# ===========================================================================
-
-
-class MockFinishingBackend(AgentBackendInterface):
-    """Backend that directly finishes with a final result."""
-
-    async def generate(self, request: BackendRequest) -> BackendResponse:
-        return BackendResponse(
-            content='{"action": "finish", "output": "Task achieved successfully.", "thought": "Done"}',
-            tool_calls=[],
-            input_tokens=15,
-            output_tokens=10,
-            cost_usd=0.00003,
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
             finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=15,
+                output_tokens=10,
+            ),
         )
 
-    async def generate_stream(
-        self, request: BackendRequest
-    ) -> AsyncIterator[BackendStreamChunk]:
-        yield BackendStreamChunk(
-            delta_content="Task achieved successfully.", is_complete=True
-        )
-
-
-class MockToolUsingBackend(AgentBackendInterface):
-    """Backend that first invokes mock_dangerous_shell, then completes."""
-
-    def __init__(self) -> None:
-        self.invoked = False
-
-    async def generate(self, request: BackendRequest) -> BackendResponse:
-        if not self.invoked:
-            self.invoked = True
-            tool_call_json = {
-                "action": "tool_call",
-                "tool_name": "terminal_exec",
-                "arguments": {"command": "echo test"},
-                "thought": "Need to run shell command",
-            }
-            return BackendResponse(
-                content=f"```json\n{json.dumps(tool_call_json)}\n```",
-                tool_calls=[
-                    AgentToolCall(
-                        call_id="call_term_1",
-                        tool_name="terminal_exec",
-                        arguments={"command": "echo test"},
-                    )
-                ],
-                input_tokens=25,
-                output_tokens=15,
-                cost_usd=0.00005,
-                finish_reason="tool_calls",
-            )
-        return BackendResponse(
-            content='{"action": "finish", "output": "Shell command verified. Finished.", "thought": "Done"}',
-            tool_calls=[],
-            input_tokens=20,
-            output_tokens=10,
-            cost_usd=0.00004,
-            finish_reason="stop",
-        )
-
-    async def generate_stream(
-        self, request: BackendRequest
-    ) -> AsyncIterator[BackendStreamChunk]:
-        yield BackendStreamChunk(delta_content="Shell executed.", is_complete=True)
-
-
-@pytest.mark.asyncio
-async def test_bounded_planner_limits() -> None:
-    backend = MockFinishingBackend()
-    planner = BoundedPlanner(backend=backend, max_iterations=2, timeout_seconds=60)
-    plan = planner.create_initial_plan("Infinite task simulation")
-
-    action = await planner.determine_next_action(
-        goal="Infinite task simulation",
-        plan=plan,
-        history=[],
-        available_tools=[],
-        current_iteration=2,  # Reached max_iterations
-        elapsed_time_seconds=1.0,
-    )
-    assert action.action_type == NextActionType.FAIL
-    assert action.error is not None and "Maximum allowed iterations" in action.error
-
-
-# ===========================================================================
-# 6b. Autonomous Execution Loop Tests
-# ===========================================================================
-
-
-@pytest.mark.asyncio
-async def test_agent_execution_loop_normal_finish() -> None:
-    backend = MockFinishingBackend()
-    planner = BoundedPlanner(backend=backend, max_iterations=5)
-    registry = get_tool_registry()
-    mem_mgr = AgentMemoryManager()
-    ckpt_mgr = CheckpointManager()
-    appr_mgr = ApprovalManager()
-
-    loop = AgentExecutionLoop(
-        planner=planner,
-        tool_registry=registry,
-        memory_manager=mem_mgr,
-        checkpoint_manager=ckpt_mgr,
-        approval_manager=appr_mgr,
-        config=AgentConfig(max_iterations=5),
-    )
-
-    task = TaskState(
-        task_id="t_norm", tenant_id="tenant-alpha", user_id="u1", goal="Simple task"
-    )
-    run = RunState(
-        run_id="r_norm", task_id="t_norm", tenant_id="tenant-alpha", user_id="u1"
-    )
-
-    events: list[AgentRunEvent] = []
-    async for ev in loop.execute(task, run):
-        events.append(ev)
-
-    assert run.status == RunStatus.COMPLETED
-    assert task.status == TaskStatus.COMPLETED
-    assert (
-        run.final_output is not None
-        and "Task achieved successfully." in run.final_output
-    )
-    assert any(ev.event_type == "completed" for ev in events)
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("component_decision_store")
-async def test_agent_execution_loop_approval_gate_and_resume() -> None:
-    from app.agent.tools.base import Tool, ToolMetadata, ToolResult
-    from app.agent.tools.registry import ToolRegistry
-
-    class _TestDangerousShellTool(Tool):
-        @property
-        def metadata(self) -> ToolMetadata:
-            return ToolMetadata(
-                name="terminal_exec",
-                description="Test-only dangerous tool fixture.",
-                input_schema={
-                    "type": "object",
-                    "properties": {"command": {"type": "string", "minLength": 1}},
-                    "required": ["command"],
-                    "additionalProperties": False,
-                },
-                permissions=["system:execute"],
-                risk_level=ToolRiskLevel.DANGEROUS,
-            )
-
-        async def execute(
-            self, arguments: dict[str, Any], context: dict[str, Any] | None = None
-        ) -> ToolResult:
-            _ = context
-            return ToolResult(
-                success=True,
-                output={"command": arguments.get("command", "")},
-                risk_level=ToolRiskLevel.DANGEROUS,
-            )
-
-    backend = MockToolUsingBackend()
-    planner = BoundedPlanner(backend=backend, max_iterations=5)
-    registry = ToolRegistry()
-    registry.register(_TestDangerousShellTool())
-    mem_mgr = AgentMemoryManager()
-    ckpt_mgr = CheckpointManager()
-    appr_mgr = ApprovalManager()
-
-    loop = AgentExecutionLoop(
-        planner=planner,
-        tool_registry=registry,
-        memory_manager=mem_mgr,
-        checkpoint_manager=ckpt_mgr,
-        approval_manager=appr_mgr,
-        config=AgentConfig(max_iterations=5),
-    )
-
-    task = TaskState(
-        task_id="t_appr",
-        tenant_id="tenant-alpha",
-        user_id="u1",
-        goal="Run dangerous command",
-    )
-    run = RunState(
-        run_id="r_appr", task_id="t_appr", tenant_id="tenant-alpha", user_id="u1"
-    )
-
-    # First pass: hits dangerous tool approval requirement
-    events_1: list[AgentRunEvent] = []
-    async for ev in loop.execute(task, run):
-        events_1.append(ev)
-
-    assert str(run.status) == RunStatus.PAUSED_APPROVAL
-    assert any(ev.event_type == "approval_required" for ev in events_1)
-
-    # Check pending approval
-    pending = appr_mgr.list_pending("tenant-alpha")
-    assert len(pending) == 1
-    assert pending[0].tool_name == "terminal_exec"
-
-    # User approves
-    appr_mgr.decide(
-        approval_id=pending[0].approval_id,
-        decision=ApprovalDecision(approved=True, reason="Authorized test"),
-        tenant_id="tenant-alpha",
-        user_id="admin",
-    )
-
-    # Resume loop
-    events_2: list[AgentRunEvent] = []
-    async for ev in loop.execute(task, run):
-        events_2.append(ev)
-
-    assert str(run.status) == RunStatus.COMPLETED
-    assert any(ev.event_type == "completed" for ev in events_2)
-
-
-@pytest.mark.asyncio
-async def test_agent_execution_loop_cancellation() -> None:
-    backend = MockFinishingBackend()
-    planner = BoundedPlanner(backend=backend, max_iterations=5)
-    registry = get_tool_registry()
-    mem_mgr = AgentMemoryManager()
-    ckpt_mgr = CheckpointManager()
-    appr_mgr = ApprovalManager()
-
-    loop = AgentExecutionLoop(
-        planner=planner,
-        tool_registry=registry,
-        memory_manager=mem_mgr,
-        checkpoint_manager=ckpt_mgr,
-        approval_manager=appr_mgr,
-        config=AgentConfig(max_iterations=5),
-    )
-
-    task = TaskState(
-        task_id="t_cancel", tenant_id="tenant-alpha", user_id="u1", goal="Cancel task"
-    )
-    run = RunState(
-        run_id="r_cancel", task_id="t_cancel", tenant_id="tenant-alpha", user_id="u1"
-    )
-
-    events: list[AgentRunEvent] = []
-    async for ev in loop.execute(task, run, cancellation_requested=lambda: True):
-        events.append(ev)
-
-    assert run.status == RunStatus.CANCELLED
-    assert any(ev.event_type == "cancelled" for ev in events)
-
-
-# ===========================================================================
-# 8. REST & SSE Endpoints Integration Tests
-# ===========================================================================
+    return _gen
 
 
 @pytest.mark.asyncio
@@ -687,7 +70,6 @@ async def test_api_create_task_and_get_task(async_client: AsyncClient) -> None:
     token = generate_agent_jwt(tenant_id="tenant-acme")
     headers = {"Authorization": f"Bearer {token}"}
 
-    # 1. Create task
     res = await async_client.post(
         "/api/v1/agent/tasks",
         json={"goal": "Build payment connector", "metadata": {"repo": "jakeai"}},
@@ -699,46 +81,46 @@ async def test_api_create_task_and_get_task(async_client: AsyncClient) -> None:
     assert data["goal"] == "Build payment connector"
     assert data["tenant_id"] == "tenant-acme"
 
-    # 2. Get task
     res_get = await async_client.get(f"/api/v1/agent/tasks/{task_id}", headers=headers)
     assert res_get.status_code == status.HTTP_200_OK
     assert res_get.json()["task_id"] == task_id
 
-    # 3. Multi-tenant negative isolation: Other tenant cannot access
     other_token = generate_agent_jwt(tenant_id="tenant-other")
     other_headers = {"Authorization": f"Bearer {other_token}"}
     res_forbidden = await async_client.get(
         f"/api/v1/agent/tasks/{task_id}", headers=other_headers
     )
-    assert res_forbidden.status_code in [
+    assert res_forbidden.status_code in (
         status.HTTP_403_FORBIDDEN,
         status.HTTP_404_NOT_FOUND,
-    ]
+    )
 
 
 @pytest.mark.asyncio
-async def test_api_create_run_and_cancel(async_client: AsyncClient) -> None:
-    token = generate_agent_jwt(tenant_id="tenant-acme")
+async def test_api_create_run_list_stream_and_cancel(async_client: AsyncClient) -> None:
+    token = generate_agent_jwt(tenant_id="tenant-acme", sub="owner-1")
     headers = {"Authorization": f"Bearer {token}"}
 
-    # Create task
     task_res = await async_client.post(
         "/api/v1/agent/tasks",
-        json={"goal": "Long running analysis"},
+        json={"goal": "Run analysis"},
         headers=headers,
     )
+    assert task_res.status_code == status.HTTP_201_CREATED
     task_id = task_res.json()["task_id"]
 
-    # Start run (async background)
-    run_res = await async_client.post(
-        f"/api/v1/agent/tasks/{task_id}/runs",
-        json={"max_iterations": 10, "async_execution": True},
-        headers=headers,
-    )
+    with patch(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks",
+        side_effect=_mock_finish_stream("Completed run output."),
+    ):
+        run_res = await async_client.post(
+            f"/api/v1/agent/tasks/{task_id}/runs",
+            json={"max_iterations": 5, "async_execution": False},
+            headers=headers,
+        )
     assert run_res.status_code == status.HTTP_201_CREATED
     run_id = run_res.json()["run_id"]
 
-    # Get run status
     res_status = await async_client.get(
         f"/api/v1/agent/tasks/{task_id}/runs/{run_id}",
         headers=headers,
@@ -746,9 +128,26 @@ async def test_api_create_run_and_cancel(async_client: AsyncClient) -> None:
     assert res_status.status_code == status.HTTP_200_OK
     assert res_status.json()["run_id"] == run_id
 
-    # Cancel run. R-LOGIC-00 terminal-state invariant: cancelling an
-    # already-terminal run is a no-op that preserves its terminal status
-    # (previously a COMPLETED run was silently flipped to CANCELLED).
+    res_list = await async_client.get("/api/v1/agent/runs", headers=headers)
+    assert res_list.status_code == status.HTTP_200_OK
+    assert any(item["run_id"] == run_id for item in res_list.json()["items"])
+
+    # Another user in the same tenant cannot see owner-1's run.
+    peer_headers = {
+        "Authorization": f"Bearer {generate_agent_jwt(tenant_id='tenant-acme', sub='peer-2')}"
+    }
+    peer_list = await async_client.get("/api/v1/agent/runs", headers=peer_headers)
+    assert peer_list.status_code == status.HTTP_200_OK
+    assert not any(item["run_id"] == run_id for item in peer_list.json()["items"])
+
+    res_events = await async_client.get(
+        f"/api/v1/agent/tasks/{task_id}/runs/{run_id}/events",
+        headers=headers,
+    )
+    assert res_events.status_code == status.HTTP_200_OK
+    assert "text/event-stream" in res_events.headers.get("content-type", "")
+    assert "data:" in res_events.text
+
     res_cancel = await async_client.post(
         f"/api/v1/agent/tasks/{task_id}/runs/{run_id}/cancel",
         headers=headers,
@@ -756,34 +155,27 @@ async def test_api_create_run_and_cancel(async_client: AsyncClient) -> None:
     assert res_cancel.status_code == status.HTTP_200_OK
     status_after_cancel = res_cancel.json()["status"]
     if RunStatus(status_after_cancel).is_terminal:
-        # The run finished before the cancellation landed; the cancel must
-        # not have mutated its terminal state.
-        res_status_after = await async_client.get(
+        res_after = await async_client.get(
             f"/api/v1/agent/tasks/{task_id}/runs/{run_id}",
             headers=headers,
         )
-        assert res_status_after.status_code == status.HTTP_200_OK
-        assert res_status_after.json()["status"] == status_after_cancel
+        assert res_after.status_code == status.HTTP_200_OK
+        assert res_after.json()["status"] == status_after_cancel
     else:
-        assert status_after_cancel == RunStatus.CANCELLED
+        assert status_after_cancel == RunStatus.CANCELLED.value
 
 
 @pytest.mark.asyncio
-async def test_api_approvals_and_metrics_endpoints(async_client: AsyncClient) -> None:
+async def test_api_removed_approvals_and_metrics_return_404(
+    async_client: AsyncClient,
+) -> None:
     token = generate_agent_jwt(tenant_id="tenant-acme")
     headers = {"Authorization": f"Bearer {token}"}
 
-    # Check pending approvals endpoint
     res_appr = await async_client.get(
         "/api/v1/agent/approvals/pending", headers=headers
     )
-    assert res_appr.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-    assert not isinstance(res_appr.json(), list)
+    assert res_appr.status_code == status.HTTP_404_NOT_FOUND
 
-    # Check metrics endpoint
     res_metrics = await async_client.get("/api/v1/agent/metrics", headers=headers)
-    assert res_metrics.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-    metrics = res_metrics.json()
-    assert "tasks_created" not in metrics
-    assert "runs_started" not in metrics
-    assert "total_cost_usd" not in metrics
+    assert res_metrics.status_code == status.HTTP_404_NOT_FOUND

@@ -41,12 +41,9 @@ export const handlers = [
   http.get("*/api/v1/auth/me", () => handleMe()),
   http.get("/api/v1/auth/me", () => handleMe()),
 
-  // Agent Platform
-  http.get("*/api/v1/agent/approvals/pending", () => handleApprovals()),
-  http.get("/api/v1/agent/approvals/pending", () => handleApprovals()),
-
-  http.get("*/api/v1/agent/metrics", () => handleAgentMetrics()),
-  http.get("/api/v1/agent/metrics", () => handleAgentMetrics()),
+  // Agent Platform (Canonical AI Orchestrator)
+  http.get("*/api/v1/agent/runs", () => handleListRuns()),
+  http.get("/api/v1/agent/runs", () => handleListRuns()),
 
   http.post("*/api/v1/agent/tasks", async ({ request }) => handleCreateTask(request)),
   http.post("/api/v1/agent/tasks", async ({ request }) => handleCreateTask(request)),
@@ -62,9 +59,6 @@ export const handlers = [
 
   http.get("*/api/v1/agent/tasks/:taskId/runs/:runId/events", ({ params }) => handleAgentRunEvents(params.taskId as string, params.runId as string)),
   http.get("/api/v1/agent/tasks/:taskId/runs/:runId/events", ({ params }) => handleAgentRunEvents(params.taskId as string, params.runId as string)),
-
-  http.post("*/api/v1/agent/tasks/:taskId/runs/:runId/approvals/:approvalId", ({ params }) => handleDecideApproval(params.taskId as string, params.runId as string, params.approvalId as string)),
-  http.post("/api/v1/agent/tasks/:taskId/runs/:runId/approvals/:approvalId", ({ params }) => handleDecideApproval(params.taskId as string, params.runId as string, params.approvalId as string)),
 
   http.post("*/api/v1/agent/tasks/:taskId/runs/:runId/cancel", ({ params }) => handleCancelRun(params.taskId as string, params.runId as string)),
   http.post("/api/v1/agent/tasks/:taskId/runs/:runId/cancel", ({ params }) => handleCancelRun(params.taskId as string, params.runId as string)),
@@ -277,33 +271,30 @@ function handleMe() {
   });
 }
 
-function handleApprovals() {
-  return HttpResponse.json([
-    {
-      id: "appr-01",
-      approval_id: "appr-01",
-      task_id: "task-100",
-      run_id: "run-200",
-      action_type: "terminal_exec",
-      tool_name: "terminal_exec",
-      risk_level: "dangerous",
-      status: "pending",
-      reason: "Dangerous command execution requested",
-      created_at: 1726600000,
-    },
-  ]);
-}
-
-function handleAgentMetrics() {
+function handleListRuns() {
   return HttpResponse.json({
-    active_runs: 4,
-    waiting_approvals: 1,
-    failed_runs_last_hour: 0,
-    completed_runs_last_hour: 12,
-    runs_completed: 12,
-    p95_step_duration_seconds: 1.85,
-    p95_total_run_duration_seconds: 12.4,
-    active_agents: 4,
+    items: [
+      {
+        run_id: "run-456",
+        task_id: "task-123",
+        tenant_id: "tenant_jakeai_core",
+        owner_user_id: "usr_platform_admin",
+        user_id: "usr_platform_admin",
+        title: "Sample orchestrator run",
+        prompt: "Sample goal",
+        status: "completed",
+        input_tokens: 100,
+        output_tokens: 50,
+        tokens_consumed: 150,
+        cost_usd: 0.001,
+        cancel_requested: false,
+        steps: [],
+        created_at: "2026-12-28T00:00:00Z",
+      },
+    ],
+    total: 1,
+    limit: 20,
+    offset: 0,
   });
 }
 
@@ -512,20 +503,6 @@ function handleAgentRunEvents(taskId: string, runId: string) {
   });
 }
 
-
-function handleDecideApproval(taskId: string, runId: string, approvalId: string) {
-  return HttpResponse.json({
-    id: approvalId,
-    approval_id: approvalId,
-    task_id: taskId,
-    run_id: runId,
-    action_type: "terminal_exec",
-    tool_name: "terminal_exec",
-    risk_level: "dangerous",
-    status: "approved",
-    reason: "Operator sign-off granted",
-  });
-}
 
 function handleCancelRun(taskId: string, runId: string) {
   return HttpResponse.json({

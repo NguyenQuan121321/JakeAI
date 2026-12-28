@@ -155,10 +155,70 @@ export interface paths {
         put?: never;
         /**
          * Real-time Chat SSE Stream
-         * @description Stream real-time multi-agent responses via Server-Sent Events (SSE).
+         * @description Stream real-time responses from the Canonical AI Orchestrator via Server-Sent Events (SSE), persisting turns to PostgreSQL.
          */
         post: operations["chat_stream_endpoint_api_v1_chat_stream_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Conversations
+         * @description List conversations owned by the calling user ordered by updated_at DESC.
+         */
+        get: operations["list_conversations_api_v1_conversations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations/{conversation_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Conversation Messages
+         * @description Load chronological messages for an owned conversation thread.
+         */
+        get: operations["get_conversation_messages_api_v1_conversations__conversation_id__messages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations/{conversation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Conversation
+         * @description Delete an owned conversation thread (cascading messages).
+         */
+        delete: operations["delete_conversation_api_v1_conversations__conversation_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -535,46 +595,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/coding/tool-result": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Submit Tool Result
-         * @description Submit local developer workstation tool execution outcome and resume agent workflow.
-         */
-        post: operations["submit_tool_result_api_v1_coding_tool_result_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/coding/resume": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Internal Resume Endpoint
-         * @description Internal perimeter resume bridge invoked by FinnApiGo with Invariant 4 authentication.
-         */
-        post: operations["internal_resume_endpoint_api_v1_coding_resume_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/agent/tasks": {
         parameters: {
             query?: never;
@@ -586,9 +606,29 @@ export interface paths {
         put?: never;
         /**
          * Create Task
-         * @description Create a new Agent Task within the authenticated tenant boundary.
+         * @description Create a durable task/run record strictly scoped to tenant and owner.
          */
         post: operations["create_task_api_v1_agent_tasks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Runs
+         * @description List durable agent runs owned by the authenticated user (paginated).
+         */
+        get: operations["list_runs_api_v1_agent_runs_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -604,7 +644,7 @@ export interface paths {
         };
         /**
          * Get Task
-         * @description Retrieve an existing Agent Task by identifier.
+         * @description Retrieve a durable task strictly owned by caller and tenant.
          */
         get: operations["get_task_api_v1_agent_tasks__task_id__get"];
         put?: never;
@@ -626,7 +666,7 @@ export interface paths {
         put?: never;
         /**
          * Start Run
-         * @description Create and start an execution run for a task.
+         * @description Execute a task via the single Canonical AI Orchestrator.
          */
         post: operations["start_run_api_v1_agent_tasks__task_id__runs_post"];
         delete?: never;
@@ -644,7 +684,7 @@ export interface paths {
         };
         /**
          * Get Run
-         * @description Retrieve run execution status, current iteration, and step history.
+         * @description Retrieve run status, token/cost totals, and persisted step traces from SQL.
          */
         get: operations["get_run_api_v1_agent_tasks__task_id__runs__run_id__get"];
         put?: never;
@@ -664,7 +704,7 @@ export interface paths {
         };
         /**
          * Stream Run Events
-         * @description Stream real-time Server-Sent Events (SSE) for an active agent run.
+         * @description Stream live SSE events or replay persisted agent_run_steps when terminal.
          */
         get: operations["stream_run_events_api_v1_agent_tasks__task_id__runs__run_id__events_get"];
         put?: never;
@@ -686,69 +726,9 @@ export interface paths {
         put?: never;
         /**
          * Cancel Run
-         * @description Cooperatively cancel an in-flight execution run.
+         * @description Cooperatively cancel an in-flight run (sets cancel_requested in SQL).
          */
         post: operations["cancel_run_api_v1_agent_tasks__task_id__runs__run_id__cancel_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/agent/tasks/{task_id}/runs/{run_id}/approvals/{approval_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Decide Approval
-         * @description Approve or reject a pending dangerous action approval gate.
-         */
-        post: operations["decide_approval_api_v1_agent_tasks__task_id__runs__run_id__approvals__approval_id__post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/agent/approvals/pending": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Pending Approvals
-         * @description List all pending dangerous action approval requests for the calling tenant.
-         */
-        get: operations["list_pending_approvals_api_v1_agent_approvals_pending_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/agent/metrics": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Agent Metrics
-         * @description Retrieve runtime telemetry snapshot for the agent platform.
-         */
-        get: operations["get_agent_metrics_api_v1_agent_metrics_get"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -819,124 +799,10 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/internal/v1/coding/tool-result": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Submit Tool Result
-         * @description Submit local developer workstation tool execution outcome and resume agent workflow.
-         */
-        post: operations["submit_tool_result_internal_v1_coding_tool_result_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/internal/v1/coding/resume": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Internal Resume Endpoint
-         * @description Internal perimeter resume bridge invoked by FinnApiGo with Invariant 4 authentication.
-         */
-        post: operations["internal_resume_endpoint_internal_v1_coding_resume_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /**
-         * AgentMetricsSnapshot
-         * @description Point-in-time metrics summary for the Agent subsystem.
-         */
-        AgentMetricsSnapshot: {
-            /**
-             * Tasks Created
-             * @default 0
-             */
-            tasks_created: number;
-            /**
-             * Runs Started
-             * @default 0
-             */
-            runs_started: number;
-            /**
-             * Runs Completed
-             * @default 0
-             */
-            runs_completed: number;
-            /**
-             * Runs Failed
-             * @default 0
-             */
-            runs_failed: number;
-            /**
-             * Runs Cancelled
-             * @default 0
-             */
-            runs_cancelled: number;
-            /**
-             * Approvals Requested
-             * @default 0
-             */
-            approvals_requested: number;
-            /**
-             * Approvals Approved
-             * @default 0
-             */
-            approvals_approved: number;
-            /**
-             * Approvals Rejected
-             * @default 0
-             */
-            approvals_rejected: number;
-            /**
-             * Steps Executed
-             * @default 0
-             */
-            steps_executed: number;
-            /**
-             * Tool Calls Total
-             * @default 0
-             */
-            tool_calls_total: number;
-            /**
-             * Tokens Consumed
-             * @default 0
-             */
-            tokens_consumed: number;
-            /**
-             * Total Cost Usd
-             * @default 0
-             */
-            total_cost_usd: number;
-            /** Tool Calls By Tool */
-            tool_calls_by_tool?: {
-                [key: string]: number;
-            };
-            /** Runs By Backend */
-            runs_by_backend?: {
-                [key: string]: number;
-            };
-        };
         /**
          * AnalyticsDashboard
          * @description Real PostgreSQL-backed operational telemetry dashboard.
@@ -1019,87 +885,6 @@ export interface components {
              */
             total_rag_documents: number;
         };
-        /**
-         * ApprovalDecision
-         * @description Payload submitted by authorized human user to resolve an approval gate.
-         */
-        ApprovalDecision: {
-            /**
-             * Approved
-             * @description Whether the dangerous action is approved to proceed
-             */
-            approved: boolean;
-            /**
-             * Reason
-             * @description Optional explanation or rejection rationale
-             */
-            reason?: string | null;
-        };
-        /**
-         * ApprovalRequest
-         * @description Server-persisted approval gate record.
-         */
-        ApprovalRequest: {
-            /**
-             * Approval Id
-             * @description Unique approval identifier
-             */
-            approval_id: string;
-            /**
-             * Task Id
-             * @description Target task identifier
-             */
-            task_id: string;
-            /**
-             * Run Id
-             * @description Target execution run identifier
-             */
-            run_id: string;
-            /**
-             * Tenant Id
-             * @description Tenant boundary identifier
-             */
-            tenant_id: string;
-            /**
-             * Tool Name
-             * @description Dangerous tool pending execution
-             */
-            tool_name: string;
-            /**
-             * Tool Args
-             * @description Proposed tool arguments
-             */
-            tool_args?: {
-                [key: string]: unknown;
-            };
-            /**
-             * Risk Level
-             * @description Tool risk classification
-             * @default dangerous
-             */
-            risk_level: string;
-            /**
-             * Reason
-             * @description Explanation of why approval is required
-             */
-            reason: string;
-            /** @default pending */
-            status: components["schemas"]["ApprovalStatus"];
-            /** Created At */
-            created_at?: number;
-            /** Decided At */
-            decided_at?: number | null;
-            /** Decided By */
-            decided_by?: string | null;
-            /** Rejection Reason */
-            rejection_reason?: string | null;
-        };
-        /**
-         * ApprovalStatus
-         * @description Status of a dangerous action approval request.
-         * @enum {string}
-         */
-        ApprovalStatus: "pending" | "approved" | "rejected";
         /** BYOKKeyResponse */
         BYOKKeyResponse: {
             /** Tenant Id */
@@ -1239,18 +1024,18 @@ export interface components {
         };
         /**
          * ChatStreamRequest
-         * @description Payload model for chat streaming requests supporting both prompt and query aliases.
+         * @description Payload model for chat streaming requests supporting prompt and query aliases.
          */
         ChatStreamRequest: {
             /**
              * Prompt
-             * @description User question or financial prompt
+             * @description User question or instruction
              * @default
              */
             prompt: string;
             /**
              * Query
-             * @description Alias for prompt used by frontend widget
+             * @description Alias for prompt
              */
             query?: string | null;
             /**
@@ -1258,6 +1043,13 @@ export interface components {
              * @description Optional conversation thread ID
              */
             conversation_id?: string | null;
+            /**
+             * Messages
+             * @description Optional prior conversation turns
+             */
+            messages?: {
+                [key: string]: unknown;
+            }[];
             /**
              * Parameters
              * @description Optional model execution parameters
@@ -1304,25 +1096,83 @@ export interface components {
             chunk_id?: string | null;
         };
         /**
+         * ConversationItem
+         * @description Public summary of one persistent conversation thread.
+         */
+        ConversationItem: {
+            /** Id */
+            id: string;
+            /** Tenant Id */
+            tenant_id: string;
+            /** User Id */
+            user_id: string;
+            /** Title */
+            title: string;
+            /** Model */
+            model?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * ConversationListResponse
+         * @description Paginated list of conversations owned by the authenticated user.
+         */
+        ConversationListResponse: {
+            /** Items */
+            items?: components["schemas"]["ConversationItem"][];
+            /**
+             * Limit
+             * @default 50
+             */
+            limit: number;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
+        };
+        /**
+         * ConversationMessagesResponse
+         * @description Chronological messages for an owned conversation thread.
+         */
+        ConversationMessagesResponse: {
+            /** Conversation Id */
+            conversation_id: string;
+            /** Items */
+            items?: components["schemas"]["MessageItem"][];
+        };
+        /**
          * CreateRunRequest
-         * @description Payload to instantiate an execution run for an existing task.
+         * @description Payload to start an orchestrator run for an existing task.
          */
         CreateRunRequest: {
             /**
+             * Max Steps
+             * @description Maximum ReAct / tool steps (default 6, hard cap 10)
+             */
+            max_steps?: number | null;
+            /**
              * Max Iterations
-             * @description Optional iteration ceiling
+             * @description Backward-compatible alias for max_steps
              */
             max_iterations?: number | null;
             /**
+             * Model
+             * @description Optional model override for this run
+             */
+            model?: string | null;
+            /**
              * Async Execution
-             * @description Whether to execute in background
+             * @description Whether to execute in the background
              * @default true
              */
             async_execution: boolean;
         };
         /**
          * CreateTaskRequest
-         * @description Payload to create a new autonomous agent task.
+         * @description Payload to create a new durable orchestrator task/run record.
          */
         CreateTaskRequest: {
             /**
@@ -1331,12 +1181,40 @@ export interface components {
              */
             goal: string;
             /**
+             * Title
+             * @description Optional short display title
+             */
+            title?: string | null;
+            /**
+             * Model
+             * @description Optional preferred model name
+             */
+            model?: string | null;
+            /**
+             * Conversation Id
+             * @description Optional linked conversation UUID
+             */
+            conversation_id?: string | null;
+            /**
              * Metadata
-             * @description Arbitrary task context metadata
+             * @description Optional task metadata
              */
             metadata?: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * DeleteConversationResponse
+         * @description Confirmation payload after deleting an owned conversation.
+         */
+        DeleteConversationResponse: {
+            /**
+             * Status
+             * @default deleted
+             */
+            status: string;
+            /** Conversation Id */
+            conversation_id: string;
         };
         /**
          * DocumentChunk
@@ -1826,25 +1704,32 @@ export interface components {
          */
         IngestionTaskStatus: "queued" | "processing" | "completed" | "failed";
         /**
-         * InternalResumeSubmission
-         * @description Payload routed internally by FinnApiGo edge gateway.
+         * MessageItem
+         * @description Public DTO for one persisted conversation message.
          */
-        InternalResumeSubmission: {
-            /** Call Id */
-            call_id: string;
-            /** Tenant Id */
-            tenant_id: string;
-            /** Result */
-            result: {
+        MessageItem: {
+            /** Id */
+            id: string;
+            /** Conversation Id */
+            conversation_id: string;
+            /** Role */
+            role: string;
+            /** Content */
+            content: string;
+            /** Citations Json */
+            citations_json?: {
                 [key: string]: unknown;
-            };
-            /** Thread Id */
-            thread_id?: string | null;
-            /**
-             * Conversation Id
-             * @description Optional conversation identifier
-             */
-            conversation_id?: string | null;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Telemetry Json */
+            telemetry_json?: {
+                [key: string]: unknown;
+            } | null;
+            /** Request Id */
+            request_id?: string | null;
+            /** Created At */
+            created_at: string;
         };
         /**
          * MetricsSnapshot
@@ -2186,122 +2071,70 @@ export interface components {
          */
         ReconciliationStatus: "authoritative" | "estimated";
         /**
-         * ResumedExecutionResult
-         * @description Outcome of rehydrated execution after tool result processing.
+         * RunListResponse
+         * @description Paginated response for GET /api/v1/agent/runs.
          */
-        ResumedExecutionResult: {
-            /** Call Id */
-            call_id: string;
-            /** Status */
-            status: string;
-            /** Resumed At */
-            resumed_at: number;
-            /** Tenant Id */
-            tenant_id: string;
-            /** Message */
-            message: string;
-            /** Tool Acknowledged */
-            tool_acknowledged: boolean;
-            /** Details */
-            details?: {
-                [key: string]: unknown;
-            };
+        RunListResponse: {
+            /** Items */
+            items?: components["schemas"]["RunSummary"][];
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /**
+             * Limit
+             * @default 20
+             */
+            limit: number;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
         };
         /**
-         * RunState
-         * @description Persistent, unified, and checkpointable canonical runtime state of an Agent Run (TASK ORC-03).
+         * RunStatus
+         * @description Canonical lifecycle states matching agent_runs.status SQL CHECK constraint.
+         * @enum {string}
          */
-        RunState: {
-            /**
-             * Run Id
-             * @description Unique execution run identifier
-             */
+        RunStatus: "pending" | "running" | "completed" | "failed" | "cancelled";
+        /**
+         * RunSummary
+         * @description Public DTO representing one durable agent_runs row.
+         */
+        RunSummary: {
+            /** Run Id */
             run_id: string;
-            /**
-             * Task Id
-             * @description Associated parent task identifier
-             */
+            /** Task Id */
             task_id: string;
-            /**
-             * Tenant Id
-             * @description Tenant boundary identifier
-             */
+            /** Tenant Id */
             tenant_id: string;
-            /**
-             * User Id
-             * @description User ownership identifier
-             */
+            /** Owner User Id */
+            owner_user_id: string;
+            /** User Id */
             user_id: string;
-            /** @default created */
-            status: components["schemas"]["RunStatus"];
-            /** Roles */
-            roles?: string[];
-            /** Permissions */
-            permissions?: string[];
-            /** Correlation Id */
-            correlation_id?: string | null;
-            /**
-             * Current Iteration
-             * @default 0
-             */
-            current_iteration: number;
-            /**
-             * Current Step
-             * @default 0
-             */
-            current_step: number | string;
-            /**
-             * Max Iterations
-             * @default 10
-             */
-            max_iterations: number;
-            /** Steps */
-            steps?: components["schemas"]["StepExecutionRecord"][];
-            /** Current Agent */
-            current_agent?: string | null;
-            /** Next Agent */
-            next_agent?: string | null;
+            /** Conversation Id */
+            conversation_id?: string | null;
+            /** Title */
+            title: string;
             /** Prompt */
-            prompt?: string | null;
-            /** Messages */
-            messages?: string[];
-            /** Context */
-            context?: {
-                [key: string]: unknown;
-            };
-            /** Tool Calls */
-            tool_calls?: {
-                [key: string]: unknown;
-            }[];
-            /** Tool Results */
-            tool_results?: {
-                [key: string]: unknown;
-            }[];
-            /**
-             * Revision Count
-             * @default 0
-             */
-            revision_count: number;
-            /** Verification Verdict */
-            verification_verdict?: string | null;
-            /** Approval State */
-            approval_state?: string | null;
-            /** Pending Approval Id */
-            pending_approval_id?: string | null;
-            /** Checkpoint Metadata */
-            checkpoint_metadata?: {
-                [key: string]: unknown;
-            };
-            /** Plan */
-            plan?: {
-                [key: string]: unknown;
-            } | null;
+            prompt: string;
+            /** Model */
+            model?: string | null;
+            status: components["schemas"]["RunStatus"];
             /** Final Output */
             final_output?: string | null;
-            /** Error */
-            error?: string | null;
-            /** Termination Reason */
-            termination_reason?: string | null;
+            /**
+             * Input Tokens
+             * @default 0
+             */
+            input_tokens: number;
+            /**
+             * Output Tokens
+             * @default 0
+             */
+            output_tokens: number;
             /**
              * Tokens Consumed
              * @default 0
@@ -2312,21 +2145,22 @@ export interface components {
              * @default 0
              */
             cost_usd: number;
+            /** Error */
+            error?: string | null;
+            /**
+             * Cancel Requested
+             * @default false
+             */
+            cancel_requested: boolean;
+            /** Request Id */
+            request_id?: string | null;
+            /** Steps */
+            steps?: components["schemas"]["StepSummary"][];
             /** Created At */
-            created_at?: number;
+            created_at: string;
             /** Completed At */
-            completed_at?: number | null;
-            /** Metadata */
-            metadata?: {
-                [key: string]: unknown;
-            };
+            completed_at?: string | null;
         };
-        /**
-         * RunStatus
-         * @description Lifecycle states of an individual execution run for a task (Phase 3 Canonical State).
-         * @enum {string}
-         */
-        RunStatus: "created" | "planning" | "ready" | "running" | "executing" | "paused_approval" | "waiting_approval" | "verifying" | "replanning" | "completed" | "failed" | "cancelled" | "rejected" | "timeout";
         /**
          * SavingsAttribution
          * @description Attribution breakdown of dollar savings per request.
@@ -2381,88 +2215,61 @@ export interface components {
             total_savings_usd: number;
         };
         /**
-         * StepExecutionRecord
-         * @description Observable record of an individual step executed in an agent run.
+         * StepSummary
+         * @description Public DTO representing one persisted agent_run_steps row.
          */
-        StepExecutionRecord: {
-            /** Step Number */
-            step_number: number;
-            /**
-             * Description
-             * @default
-             */
-            description: string;
-            /**
-             * Action Type
-             * @description Action: tool_call, direct_response, approval_request, finish
-             */
-            action_type: string;
+        StepSummary: {
+            /** Id */
+            id: string;
+            /** Step Index */
+            step_index: number;
+            /** Kind */
+            kind: string;
             /** Tool Name */
             tool_name?: string | null;
-            /** Tool Args */
-            tool_args?: {
+            /** Args Json */
+            args_json?: {
                 [key: string]: unknown;
-            };
-            /** Observation */
-            observation?: string | null;
-            /**
-             * Status
-             * @default completed
-             */
+            } | null;
+            /** Result Preview */
+            result_preview?: string | null;
+            /** Status */
             status: string;
             /**
-             * Execution Time Ms
+             * Duration Ms
              * @default 0
              */
-            execution_time_ms: number;
-            /** Timestamp */
-            timestamp?: number;
+            duration_ms: number;
+            /** Created At */
+            created_at: string;
         };
         /**
-         * TaskState
-         * @description Persistent representation of an Agent Task.
+         * TaskSummary
+         * @description Public DTO representing an agent task backed by agent_runs.
          */
-        TaskState: {
-            /**
-             * Task Id
-             * @description Unique task identifier
-             */
+        TaskSummary: {
+            /** Task Id */
             task_id: string;
-            /**
-             * Tenant Id
-             * @description Tenant boundary identifier
-             */
+            /** Run Id */
+            run_id?: string | null;
+            /** Tenant Id */
             tenant_id: string;
-            /**
-             * User Id
-             * @description User ownership identifier
-             * @default anonymous
-             */
+            /** User Id */
             user_id: string;
-            /**
-             * Goal
-             * @description Target objective or problem statement
-             */
+            /** Goal */
             goal: string;
-            /** @default pending */
-            status: components["schemas"]["TaskStatus"];
-            /** Active Run Id */
-            active_run_id?: string | null;
-            /** Created At */
-            created_at?: number;
-            /** Updated At */
-            updated_at?: number;
+            /** Title */
+            title: string;
+            status: components["schemas"]["RunStatus"];
             /** Metadata */
             metadata?: {
                 [key: string]: unknown;
             };
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
         };
-        /**
-         * TaskStatus
-         * @description Lifecycle states of an overarching Agent task.
-         * @enum {string}
-         */
-        TaskStatus: "pending" | "planning" | "ready" | "running" | "executing" | "paused_approval" | "waiting_approval" | "verifying" | "replanning" | "completed" | "failed" | "cancelled" | "rejected" | "timeout";
         /**
          * TenantBudget
          * @description Tenant token quota and dollar budget status.
@@ -2537,34 +2344,6 @@ export interface components {
              * @description Actionable warning message if nearing or exceeding budget limits
              */
             warning?: string | null;
-        };
-        /**
-         * ToolResultSubmission
-         * @description Payload submitted by client application upon completing a local tool execution.
-         */
-        ToolResultSubmission: {
-            /**
-             * Call Id
-             * @description Unique tool call execution identifier generated during interrupt()
-             */
-            call_id: string;
-            /**
-             * Result
-             * @description Structured tool output (e.g. file contents, AST matches, test outcome)
-             */
-            result: {
-                [key: string]: unknown;
-            };
-            /**
-             * Thread Id
-             * @description Optional LangGraph thread identifier
-             */
-            thread_id?: string | null;
-            /**
-             * Conversation Id
-             * @description Optional conversation identifier
-             */
-            conversation_id?: string | null;
         };
         /**
          * UpdateBudgetRequest
@@ -2780,6 +2559,102 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_conversations_api_v1_conversations_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_conversation_messages_api_v1_conversations__conversation_id__messages_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationMessagesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_conversation_api_v1_conversations__conversation_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteConversationResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3449,72 +3324,6 @@ export interface operations {
             };
         };
     };
-    submit_tool_result_api_v1_coding_tool_result_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ToolResultSubmission"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResumedExecutionResult"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    internal_resume_endpoint_api_v1_coding_resume_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["InternalResumeSubmission"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResumedExecutionResult"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     create_task_api_v1_agent_tasks_post: {
         parameters: {
             query?: never;
@@ -3534,7 +3343,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskState"];
+                    "application/json": components["schemas"]["TaskSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_runs_api_v1_agent_runs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                status?: components["schemas"]["RunStatus"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3565,7 +3407,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskState"];
+                    "application/json": components["schemas"]["TaskSummary"];
                 };
             };
             /** @description Validation Error */
@@ -3600,7 +3442,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RunState"];
+                    "application/json": components["schemas"]["RunSummary"];
                 };
             };
             /** @description Validation Error */
@@ -3632,7 +3474,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RunState"];
+                    "application/json": components["schemas"]["RunSummary"];
                 };
             };
             /** @description Validation Error */
@@ -3658,7 +3500,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Real-time Server-Sent Events stream of agent execution progress */
+            /** @description Real-time or replayed SSE stream of orchestrator events */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3696,7 +3538,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RunState"];
+                    "application/json": components["schemas"]["RunSummary"];
                 };
             };
             /** @description Validation Error */
@@ -3706,83 +3548,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    decide_approval_api_v1_agent_tasks__task_id__runs__run_id__approvals__approval_id__post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                task_id: string;
-                run_id: string;
-                approval_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ApprovalDecision"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApprovalRequest"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_pending_approvals_api_v1_agent_approvals_pending_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApprovalRequest"][];
-                };
-            };
-        };
-    };
-    get_agent_metrics_api_v1_agent_metrics_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentMetricsSnapshot"];
                 };
             };
         };
@@ -3881,72 +3646,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QuotaStatus"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    submit_tool_result_internal_v1_coding_tool_result_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ToolResultSubmission"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResumedExecutionResult"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    internal_resume_endpoint_internal_v1_coding_resume_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["InternalResumeSubmission"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResumedExecutionResult"];
                 };
             };
             /** @description Validation Error */

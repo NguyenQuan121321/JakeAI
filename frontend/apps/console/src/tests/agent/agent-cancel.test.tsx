@@ -3,7 +3,6 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import AgentPage from "@/pages/agent";
 import { agentService } from "@/api/services/agent.service";
 
-// Mock ResizeObserver
 if (typeof window !== "undefined" && !window.ResizeObserver) {
   window.ResizeObserver = class ResizeObserver {
     observe() {}
@@ -11,6 +10,36 @@ if (typeof window !== "undefined" && !window.ResizeObserver) {
     disconnect() {}
   };
 }
+
+const makeTask = (task_id: string, goal: string) => ({
+  task_id,
+  tenant_id: "tenant_jakeai_core",
+  user_id: "usr_admin",
+  goal,
+  title: goal,
+  status: "pending" as const,
+  created_at: "2026-12-28T00:00:00Z",
+  updated_at: "2026-12-28T00:00:00Z",
+  metadata: {},
+});
+
+const makeRun = (run_id: string, task_id: string, status: "running" | "cancelled") => ({
+  run_id,
+  task_id,
+  tenant_id: "tenant_jakeai_core",
+  owner_user_id: "usr_admin",
+  user_id: "usr_admin",
+  title: "Test run",
+  prompt: "Test task cancellation",
+  status,
+  input_tokens: 80,
+  output_tokens: 40,
+  tokens_consumed: 120,
+  cost_usd: 0.002,
+  cancel_requested: status === "cancelled",
+  steps: [],
+  created_at: "2026-12-28T00:00:00Z",
+});
 
 describe("Agent Cooperative Cancellation Flow", () => {
   beforeEach(() => {
@@ -24,64 +53,16 @@ describe("Agent Cooperative Cancellation Flow", () => {
   });
 
   it("calls agentService.cancelRun and marks state cancelled when Cancel is clicked", async () => {
-    vi.spyOn(agentService, "createTask").mockResolvedValue({
-      task_id: "task-cancel-100",
-      tenant_id: "tenant_jakeai_core",
-      user_id: "usr_admin",
-      goal: "Test task cancellation",
-      status: "pending",
-      created_at: Date.now(),
-      updated_at: Date.now(),
-      metadata: {},
-    });
+    vi.spyOn(agentService, "createTask").mockResolvedValue(
+      makeTask("task-cancel-100", "Test task cancellation")
+    );
+    vi.spyOn(agentService, "startRun").mockResolvedValue(
+      makeRun("run-cancel-200", "task-cancel-100", "running")
+    );
+    const cancelSpy = vi.spyOn(agentService, "cancelRun").mockResolvedValue(
+      makeRun("run-cancel-200", "task-cancel-100", "cancelled")
+    );
 
-    vi.spyOn(agentService, "startRun").mockResolvedValue({
-      run_id: "run-cancel-200",
-      task_id: "task-cancel-100",
-      tenant_id: "tenant_jakeai_core",
-      user_id: "usr_admin",
-      status: "running",
-      created_at: Date.now(),
-      current_iteration: 1,
-      current_step: 1,
-      max_iterations: 10,
-      steps: [],
-      roles: [],
-      permissions: [],
-      messages: [],
-      context: {},
-      tool_calls: [],
-      tool_results: [],
-      revision_count: 0,
-      tokens_consumed: 120,
-      cost_usd: 0.002,
-      metadata: {},
-    });
-
-    const cancelSpy = vi.spyOn(agentService, "cancelRun").mockResolvedValue({
-      run_id: "run-cancel-200",
-      task_id: "task-cancel-100",
-      tenant_id: "tenant_jakeai_core",
-      user_id: "usr_admin",
-      status: "cancelled",
-      created_at: Date.now(),
-      current_iteration: 1,
-      current_step: 1,
-      max_iterations: 10,
-      steps: [],
-      roles: [],
-      permissions: [],
-      messages: [],
-      context: {},
-      tool_calls: [],
-      tool_results: [],
-      revision_count: 0,
-      tokens_consumed: 120,
-      cost_usd: 0.002,
-      metadata: {},
-    });
-
-    // Mock stream that stays open
     let abortSignalObserved: AbortSignal | undefined;
     vi.spyOn(agentService, "streamRunEvents").mockImplementation(
       async ({ signal, onEvent }) => {
@@ -96,18 +77,13 @@ describe("Agent Cooperative Cancellation Flow", () => {
     );
 
     render(<AgentPage />);
+    fireEvent.click(screen.getByTestId("start-run-button"));
 
-    // Start run
-    const startBtn = screen.getByTestId("start-run-button");
-    fireEvent.click(startBtn);
-
-    // Cancel button should now become enabled
     const cancelBtn = screen.getByTestId("cancel-run-button");
     await waitFor(() => {
       expect(cancelBtn).not.toBeDisabled();
     });
 
-    // Click Cancel
     fireEvent.click(cancelBtn);
 
     await waitFor(() => {
@@ -116,45 +92,16 @@ describe("Agent Cooperative Cancellation Flow", () => {
       expect(cancelBtn).toBeDisabled();
     });
 
-    // Verify abort signal was triggered
     expect(abortSignalObserved?.aborted).toBe(true);
   });
 
   it("disables Cancel button when run completes naturally", async () => {
-    vi.spyOn(agentService, "createTask").mockResolvedValue({
-      task_id: "task-cancel-300",
-      tenant_id: "tenant_jakeai_core",
-      user_id: "usr_admin",
-      goal: "Test task naturally completes",
-      status: "pending",
-      created_at: Date.now(),
-      updated_at: Date.now(),
-      metadata: {},
-    });
-
-    vi.spyOn(agentService, "startRun").mockResolvedValue({
-      run_id: "run-cancel-300",
-      task_id: "task-cancel-300",
-      tenant_id: "tenant_jakeai_core",
-      user_id: "usr_admin",
-      status: "running",
-      created_at: Date.now(),
-      current_iteration: 1,
-      current_step: 1,
-      max_iterations: 10,
-      steps: [],
-      roles: [],
-      permissions: [],
-      messages: [],
-      context: {},
-      tool_calls: [],
-      tool_results: [],
-      revision_count: 0,
-      tokens_consumed: 50,
-      cost_usd: 0.001,
-      metadata: {},
-    });
-
+    vi.spyOn(agentService, "createTask").mockResolvedValue(
+      makeTask("task-cancel-300", "Test task naturally completes")
+    );
+    vi.spyOn(agentService, "startRun").mockResolvedValue(
+      makeRun("run-cancel-300", "task-cancel-300", "running")
+    );
     vi.spyOn(agentService, "streamRunEvents").mockImplementation(
       async ({ onEvent }) => {
         onEvent?.({
@@ -167,8 +114,7 @@ describe("Agent Cooperative Cancellation Flow", () => {
     );
 
     render(<AgentPage />);
-    const startBtn = screen.getByTestId("start-run-button");
-    fireEvent.click(startBtn);
+    fireEvent.click(screen.getByTestId("start-run-button"));
 
     await waitFor(() => {
       expect(screen.getByText("Run: completed")).toBeInTheDocument();

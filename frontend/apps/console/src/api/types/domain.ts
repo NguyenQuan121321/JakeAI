@@ -9,15 +9,20 @@ import type { components, paths } from "../generated/schema";
 
 export type Schemas = components["schemas"];
 
-// Agent Platform
-export type TaskState = Schemas["TaskState"];
+// Agent Platform (Canonical AI Orchestrator)
+export type TaskState = Schemas["TaskSummary"];
 export type CreateTaskRequest = Schemas["CreateTaskRequest"];
-export type RunState = Schemas["RunState"];
+export type RunState = Schemas["RunSummary"];
+export type RunListResponse = Schemas["RunListResponse"];
+export type StepSummary = Schemas["StepSummary"];
 export type CreateRunRequest = Schemas["CreateRunRequest"];
-export type ApprovalRequest = Schemas["ApprovalRequest"];
-export type ApprovalDecision = Schemas["ApprovalDecision"];
-export type ApprovalStatus = Schemas["ApprovalStatus"];
-export type AgentMetricsSnapshot = Schemas["AgentMetricsSnapshot"];
+export type RunStatus = Schemas["RunStatus"];
+
+// Conversations
+export type ConversationItem = Schemas["ConversationItem"];
+export type ConversationListResponse = Schemas["ConversationListResponse"];
+export type ConversationMessagesResponse = Schemas["ConversationMessagesResponse"];
+export type MessageItem = Schemas["MessageItem"];
 
 // FinOps
 export type FinOpsSummary = Schemas["FinOpsSummary"];

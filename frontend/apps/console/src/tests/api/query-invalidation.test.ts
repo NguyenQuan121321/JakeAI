@@ -44,19 +44,11 @@ describe("TanStack Query Invalidation & Cache Consistency", () => {
     expect(queryClient.getQueryData(queryKeys.agent.task(newTask.task_id))).toBeDefined();
   });
 
-  it("invalidates approval gates on decision mutation", async () => {
-    queryClient.setQueryData(queryKeys.agent.approvals(), [{ id: "appr-01" }]);
-    expect(queryClient.getQueryData(queryKeys.agent.approvals())).toHaveLength(1);
-
-    await agentService.decideApproval("task-100", "run-200", "appr-01", {
-      approved: true,
-      reason: "Sign-off",
-    });
-
-    await queryClient.invalidateQueries({ queryKey: queryKeys.agent.approvals() });
+  it("invalidates run cache on cancel mutation", async () => {
+    queryClient.setQueryData(queryKeys.agent.run("task-100", "run-200"), { status: "running" });
+    await agentService.cancelRun("task-100", "run-200");
     await queryClient.invalidateQueries({ queryKey: queryKeys.agent.run("task-100", "run-200") });
-
-    expect(queryClient.getQueryState(queryKeys.agent.approvals())?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(queryKeys.agent.run("task-100", "run-200"))?.isInvalidated).toBe(true);
   });
 
   it("updates budget cache and invalidates FinOps summary on budget update", async () => {
