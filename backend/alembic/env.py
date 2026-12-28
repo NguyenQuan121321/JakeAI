@@ -5,16 +5,19 @@ from __future__ import annotations
 import asyncio
 import os
 from logging.config import fileConfig
+from typing import TYPE_CHECKING
 
-from alembic import context
 from sqlalchemy import pool
-from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from alembic import context
 from app.core.config import get_settings
 from app.db import models  # noqa: F401
 from app.db.base import Base
 from app.db.session import normalize_database_url
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Connection
 
 config = context.config
 
