@@ -218,7 +218,6 @@ KNOWN_DEPENDENCIES: dict[str, dict[str, Any]] = {
         "critical_test_paths": [
             "tests/unit/test_rag_embedding_and_points.py",
             "tests/unit/test_rag_hybrid_retrieval.py",
-            "tests/integration/test_semantic_cache_real.py",
             "tests/security/test_rag_tenant_isolation.py",
             "tests/security/test_rag_tenant_isolation_hardened.py",
             "tests/performance/scenarios/qdrant_scenario.py",
@@ -234,7 +233,6 @@ KNOWN_DEPENDENCIES: dict[str, dict[str, Any]] = {
         "critical_test_paths": [
             "tests/unit/test_rag_embedding_and_points.py",
             "tests/unit/test_fastembed_pillow_compat.py",
-            "tests/integration/test_semantic_cache_real.py",
         ],
     },
     "pillow": {

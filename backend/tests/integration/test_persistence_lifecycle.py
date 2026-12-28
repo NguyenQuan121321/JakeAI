@@ -328,12 +328,7 @@ class TestStatePersistenceLifecycle:
         fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
     ) -> None:
         """Lifecycle 7: Cache State create -> persist -> reload -> mutate -> persist -> reload."""
-        cache = SemanticCacheManager(
-            similarity_threshold=0.85,
-            default_ttl=120,
-            embedding_provider=fake_embedding_provider,
-            collection_name=f"test_cache_lifecycle_{uuid.uuid4().hex[:8]}",
-        )
+        cache = SemanticCacheManager(default_ttl=120, enabled=True)
         tenant_id = f"tenant-cache-lc-{uuid.uuid4().hex[:8]}"
         prompt = "What is EBITDA?"
         response_v1 = "EBITDA stands for Earnings Before Interest, Taxes, Depreciation, and Amortization."

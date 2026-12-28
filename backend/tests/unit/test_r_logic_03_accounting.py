@@ -348,14 +348,9 @@ async def test_concurrent_requests_cannot_oversubscribe_budget() -> None:
             ),
         )
 
-    with (
-        patch(
-            "app.services.ai_gateway.call_upstream_llm_detailed",
-            side_effect=fake_upstream,
-        ),
-        patch(
-            "app.services.ai_gateway.call_upstream_llm", AsyncMock(return_value="resp")
-        ),
+    with patch(
+        "app.services.ai_gateway.call_upstream_llm_detailed",
+        side_effect=fake_upstream,
     ):
         results = await asyncio.gather(
             *[proxy.chat_completions(tenant, req) for _ in range(10)],
@@ -490,7 +485,7 @@ async def test_gateway_cache_hit_refunds_reservation_and_records_ledger() -> Non
     used = await quota_mgr.get_tokens_used(tenant)
     assert used == 0
     # Ledger records the cache hit for FinOps visibility.
-    ledger_records = get_finops_service().get_transactions(tenant)
+    ledger_records = await get_finops_service().get_transactions(tenant)
     assert any(r.is_cache_hit for r in ledger_records)
     await _cleanup_budget_keys(tenant)
 
@@ -509,8 +504,19 @@ async def test_gateway_stream_settles_dollars_and_ledger() -> None:
         messages=[ChatMessage(role="user", content="hi " * 50)],
         max_tokens=64,
     )
+    from app.providers.base import StreamChunk
+
+    async def fake_stream(*_args: Any, **_kwargs: Any):
+        yield StreamChunk(
+            delta_text="ok " * 30,
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+        )
+
     with patch(
-        "app.core.llm_provider.call_upstream_llm", AsyncMock(return_value="ok " * 30)
+        "app.services.ai_gateway.call_upstream_llm_stream_chunks",
+        side_effect=fake_stream,
     ):
         chunks = [c async for c in proxy.chat_completions_stream(tenant, req)]
     assert len(chunks) > 0
@@ -525,7 +531,7 @@ async def test_gateway_stream_settles_dollars_and_ledger() -> None:
     assert summary.total_output_tokens > 0
 
     # Exactly once: settled tokens equal the single-record input+output.
-    record = get_finops_service().get_transactions(tenant)[0]
+    record = (await get_finops_service().get_transactions(tenant))[0]
     assert used == record.optimized_tokens + record.output_tokens
     await _cleanup_budget_keys(tenant)
 
@@ -559,7 +565,7 @@ async def test_gateway_stream_cache_hit_records_ledger_and_refunds() -> None:
 
     used = await quota_mgr.get_tokens_used(tenant)
     assert used == 0  # full reservation refund
-    ledger_records = get_finops_service().get_transactions(tenant)
+    ledger_records = await get_finops_service().get_transactions(tenant)
     assert any(r.is_cache_hit for r in ledger_records), (
         "stream cache hit must record cache-hit accounting in the FinOps ledger"
     )
@@ -667,7 +673,7 @@ async def test_chat_stream_http_settles_budget_and_ledger() -> None:
     assert summary.total_output_tokens > 0
 
     # Exactly once: settled == record input + output.
-    record = get_finops_service().get_transactions(tenant)[0]
+    record = (await get_finops_service().get_transactions(tenant))[0]
     assert used == record.optimized_tokens + record.output_tokens
     await _cleanup_budget_keys(tenant)
 

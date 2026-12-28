@@ -622,6 +622,7 @@ def test_recovery_verification_rejection_never_replans():
 async def test_gateway_outage_fallback_not_cached_and_breaker_counts(monkeypatch):
     """RL04-F-03/F-04: fallback served on outage, not cached; breaker records."""
     import app.services.ai_gateway as gw_mod
+    from app.providers.errors import ProviderUnavailableError
     from app.services.ai_gateway import (
         GatewayChatRequest,
         GatewayInferenceProxy,
@@ -632,19 +633,19 @@ async def test_gateway_outage_fallback_not_cached_and_breaker_counts(monkeypatch
         return None
 
     monkeypatch.setattr(gw_mod, "call_upstream_llm_detailed", outage)
-    monkeypatch.setattr(gw_mod, "call_upstream_llm", outage)
 
     proxy = GatewayInferenceProxy(quota_manager=QuotaManager())
     request = GatewayChatRequest(
         model="gemini-1.5-flash",
         messages=[{"role": "user", "content": "outage probe"}],
     )
-    resp = await proxy.chat_completions(tenant_id="tenant-rl04", request=request)
-    assert resp.choices[0]["message"]["content"].startswith("[JakeAI Gateway Response")
+    with pytest.raises(ProviderUnavailableError) as exc_info:
+        await proxy.chat_completions(tenant_id="tenant-rl04", request=request)
+    assert exc_info.value.status_code == 503
     assert proxy.breaker.failure_count == 1
 
     # Provider recovers: the same request must now be served by the provider,
-    # NOT by the cached outage fallback.
+    # NOT by any cached outage error.
     class _T:
         def model_dump(self) -> dict[str, Any]:
             return {}
@@ -666,8 +667,9 @@ async def test_gateway_outage_fallback_not_cached_and_breaker_counts(monkeypatch
 
 @pytest.mark.asyncio
 async def test_gateway_breaker_opens_after_consecutive_outages(monkeypatch):
-    """Three consecutive total outages trip the breaker; calls fast-fall back."""
+    """Three consecutive total outages trip the breaker; calls fail fast with 503."""
     import app.services.ai_gateway as gw_mod
+    from app.providers.errors import ProviderUnavailableError
     from app.services.ai_gateway import (
         GatewayChatRequest,
         GatewayInferenceProxy,
@@ -681,7 +683,6 @@ async def test_gateway_breaker_opens_after_consecutive_outages(monkeypatch):
         return None
 
     monkeypatch.setattr(gw_mod, "call_upstream_llm_detailed", outage)
-    monkeypatch.setattr(gw_mod, "call_upstream_llm", outage)
 
     proxy = GatewayInferenceProxy(quota_manager=QuotaManager())
     request = GatewayChatRequest(
@@ -689,55 +690,67 @@ async def test_gateway_breaker_opens_after_consecutive_outages(monkeypatch):
         messages=[{"role": "user", "content": "breaker probe"}],
     )
     for _ in range(3):
-        resp = await proxy.chat_completions(tenant_id="tenant-rl04", request=request)
-        assert resp.choices[0]["message"]["content"].startswith("[JakeAI Gateway")
+        with pytest.raises(ProviderUnavailableError) as exc_info:
+            await proxy.chat_completions(tenant_id="tenant-rl04", request=request)
+        assert exc_info.value.status_code == 503
     assert proxy.breaker.state == CircuitState.OPEN
 
-    # While OPEN, requests are served from the deterministic fallback without
-    # touching the (dead) provider.
+    # While OPEN, requests fail fast with 503 without touching the dead provider.
     before = provider_calls["n"]
-    resp = await proxy.chat_completions(tenant_id="tenant-rl04", request=request)
-    assert resp.choices[0]["message"]["content"].startswith("[JakeAI Gateway")
+    with pytest.raises(ProviderUnavailableError) as exc_info:
+        await proxy.chat_completions(tenant_id="tenant-rl04", request=request)
+    assert exc_info.value.status_code == 503
     assert provider_calls["n"] == before
 
 
 @pytest.mark.asyncio
-async def test_gateway_stream_outage_fallback_not_cached(monkeypatch):
-    """Stream path: outage fallback is streamed but never cached."""
-    import app.core.llm_provider as llm_mod
+async def test_gateway_stream_outage_raises_503_not_synthetic_200(monkeypatch):
+    """Stream path: outage raises ProviderUnavailableError (503) and is never cached."""
+    import app.services.ai_gateway as gw_mod
+    from app.providers.base import StreamChunk
+    from app.providers.errors import ProviderUnavailableError
     from app.services.ai_gateway import (
         GatewayChatRequest,
         GatewayInferenceProxy,
         QuotaManager,
     )
 
-    async def outage(*args: Any, **kwargs: Any) -> None:
-        return None
+    async def outage_stream(*args: Any, **kwargs: Any):
+        if False:
+            yield StreamChunk(
+                delta_text="",
+                model="gemini-1.5-flash",
+                provider="gemini",
+                finish_reason="stop",
+            )
+        return
 
-    # chat_completions_stream imports call_upstream_llm locally, so patch at
-    # the source module.
-    monkeypatch.setattr(llm_mod, "call_upstream_llm", outage)
+    monkeypatch.setattr(gw_mod, "call_upstream_llm_stream_chunks", outage_stream)
 
     proxy = GatewayInferenceProxy(quota_manager=QuotaManager())
     request = GatewayChatRequest(
         model="gemini-1.5-flash",
         messages=[{"role": "user", "content": "stream outage probe"}],
     )
-    chunks = [
-        chunk
-        async for chunk in proxy.chat_completions_stream(
-            tenant_id="tenant-rl04", request=request
-        )
-    ]
-    assert "[JakeAI Gateway Stream" in _sse_contents(chunks)
-    assert chunks[-1] == "data: [DONE]\n\n"
+    with pytest.raises(ProviderUnavailableError) as exc_info:
+        _ = [
+            chunk
+            async for chunk in proxy.chat_completions_stream(
+                tenant_id="tenant-rl04", request=request
+            )
+        ]
+    assert exc_info.value.status_code == 503
 
     # Provider recovers: the same prompt must not be answered from cache.
-    # The stream path consumes call_upstream_llm's plain-text contract.
-    async def recovered_text(*args: Any, **kwargs: Any) -> str:
-        return "REAL STREAM ANSWER"
+    async def recovered_stream(*args: Any, **kwargs: Any):
+        yield StreamChunk(
+            delta_text="REAL STREAM ANSWER",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+        )
 
-    monkeypatch.setattr(llm_mod, "call_upstream_llm", recovered_text)
+    monkeypatch.setattr(gw_mod, "call_upstream_llm_stream_chunks", recovered_stream)
     chunks2 = [
         chunk
         async for chunk in proxy.chat_completions_stream(

@@ -28,7 +28,6 @@ from app.core.config import Settings
 from app.core.llm_provider import call_upstream_llm_detailed, call_upstream_llm_stream
 from app.providers.anthropic import AnthropicAdapter
 from app.providers.base import ProviderRequest
-from app.providers.deepseek import DeepSeekAdapter
 from app.providers.errors import (
     ProviderError,
     ProviderRateLimitError,
@@ -36,8 +35,11 @@ from app.providers.errors import (
     ProviderUnavailableError,
 )
 from app.providers.gemini import GeminiAdapter
-from app.providers.groq import GroqAdapter
-from app.providers.openai import OpenAIAdapter
+from app.providers.openai_compatible import (
+    DeepSeekAdapter,
+    GroqAdapter,
+    OpenAIAdapter,
+)
 from app.routing.failover import FailoverConfig, FailoverManager
 from app.routing.router import RoutingDecision
 

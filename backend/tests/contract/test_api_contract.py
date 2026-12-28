@@ -5,7 +5,7 @@ Logical ID: CONTRACT-001 | Subsystem: Contract & Schema
 
 Verifies:
 1. Zero Schema Drift: runtime OpenAPI (app.openapi()) vs committed openapi.json cannot diverge.
-2. Complete Operation Coverage: All 51 public API operations across 47 paths audited for:
+2. Complete Operation Coverage: All 47 public API operations across 43 paths audited for:
    - HTTP method and path
    - Path/query/header parameters and required bindings
    - Request bodies, content-type (application/json), and schema references
@@ -34,8 +34,8 @@ client = TestClient(app)
 
 OPENAPI_PATH = Path(__file__).resolve().parent.parent.parent / "openapi.json"
 
-# Exact set of 10 endpoints that are explicitly public, perimeter-secret, or webhook HMAC authenticated.
-# All other 41 endpoints MUST require FinnApiGoAuth Bearer JWT security.
+# Exact set of 9 endpoints that are explicitly public or perimeter-secret authenticated.
+# All other 38 endpoints MUST require FinnApiGoAuth Bearer JWT security.
 PUBLIC_OR_PERIMETER_OPERATIONS: set[tuple[str, str]] = {
     ("GET", "/health"),
     ("GET", "/health/live"),
@@ -44,7 +44,6 @@ PUBLIC_OR_PERIMETER_OPERATIONS: set[tuple[str, str]] = {
     ("GET", "/api/v1/health"),
     ("GET", "/api/v1/health/live"),
     ("GET", "/api/v1/health/ready"),
-    ("POST", "/api/v1/billing/webhook"),
     ("POST", "/api/v1/coding/resume"),
     ("POST", "/internal/v1/coding/resume"),
 }
@@ -84,8 +83,8 @@ def test_openapi_schema_metadata(runtime_openapi: dict[str, Any]) -> None:
     assert runtime_openapi["info"]["title"] == "JakeAI Platform"
     assert runtime_openapi["info"]["version"] == "0.1.0"
     assert "paths" in runtime_openapi
-    assert len(runtime_openapi["paths"]) == 47, (
-        f"Expected exactly 47 unique paths, found {len(runtime_openapi['paths'])}"
+    assert len(runtime_openapi["paths"]) == 43, (
+        f"Expected exactly 43 unique paths, found {len(runtime_openapi['paths'])}"
     )
 
 
@@ -143,7 +142,7 @@ def test_security_schemes_registered(runtime_openapi: dict[str, Any]) -> None:
 
 
 # ==============================================================================
-# 2. Complete Operation Enumeration & Verification (All 51 Operations)
+# 2. Complete Operation Enumeration & Verification (All 47 Operations)
 # ==============================================================================
 
 
@@ -164,11 +163,11 @@ ALL_OPERATIONS: list[tuple[str, str, dict[str, Any]]] = _extract_all_operations(
 )
 
 
-def test_exact_51_public_operations_accounted(runtime_openapi: dict[str, Any]) -> None:
-    """Ensure exactly 51 distinct HTTP operations are registered and exposed."""
+def test_exact_47_public_operations_accounted(runtime_openapi: dict[str, Any]) -> None:
+    """Ensure exactly 47 distinct HTTP operations are registered and exposed."""
     ops = _extract_all_operations(runtime_openapi)
-    assert len(ops) == 51, (
-        f"Expected exactly 51 endpoint operations, found {len(ops)}: {[(m, p) for m, p, _ in ops]}"
+    assert len(ops) == 47, (
+        f"Expected exactly 47 endpoint operations, found {len(ops)}: {[(m, p) for m, p, _ in ops]}"
     )
 
 
@@ -290,7 +289,7 @@ def test_operation_path_parameter_bindings(runtime_openapi: dict[str, Any]) -> N
 
 
 def test_operation_authentication_contracts(runtime_openapi: dict[str, Any]) -> None:
-    """Verify security requirements across all 51 operations strictly conform to contract."""
+    """Verify security requirements across all 47 operations strictly conform to contract."""
     ops = _extract_all_operations(runtime_openapi)
 
     for method, path, op in ops:
@@ -339,7 +338,7 @@ def test_operation_request_body_contracts(runtime_openapi: dict[str, Any]) -> No
 
 
 def test_operation_response_schema_contracts(runtime_openapi: dict[str, Any]) -> None:
-    """Verify response schemas, status codes, and error models across all 51 operations."""
+    """Verify response schemas, status codes, and error models across all 47 operations."""
     ops = _extract_all_operations(runtime_openapi)
     schemas = runtime_openapi.get("components", {}).get("schemas", {})
 

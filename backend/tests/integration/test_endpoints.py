@@ -132,35 +132,40 @@ async def test_chat_stream_endpoint_semantic_cache_hit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify second identical request hits Semantic Cache and fast-returns."""
-    settings = get_settings()
-    monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
-    token = generate_endpoint_jwt(tenant_id="tenant-cache-test")
+    monkeypatch.setenv("EXACT_CACHE_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
+        token = generate_endpoint_jwt(tenant_id="tenant-cache-test")
 
-    query_payload = {
-        "prompt": "What was our verified gross revenue for 2026?",
-        "conversation_id": "conv-cache-01",
-    }
+        query_payload = {
+            "prompt": "What was our verified gross revenue for 2026?",
+            "conversation_id": "conv-cache-01",
+        }
 
-    # First call -> Executes full pipeline and populates cache
-    res1 = await async_client.post(
-        "/api/v1/chat/stream",
-        headers={"Authorization": f"Bearer {token}"},
-        json=query_payload,
-    )
-    assert res1.status_code == 200
-    assert "event: done" in res1.text
-    assert "event: telemetry" in res1.text
+        # First call -> Executes full pipeline and populates cache
+        res1 = await async_client.post(
+            "/api/v1/chat/stream",
+            headers={"Authorization": f"Bearer {token}"},
+            json=query_payload,
+        )
+        assert res1.status_code == 200
+        assert "event: done" in res1.text
+        assert "event: telemetry" in res1.text
 
-    # Second call -> Must hit semantic cache
-    res2 = await async_client.post(
-        "/api/v1/chat/stream",
-        headers={"Authorization": f"Bearer {token}"},
-        json=query_payload,
-    )
-    assert res2.status_code == 200
-    assert "semantic_cache" in res2.text
-    assert "cache_hit" in res2.text
-    assert "event: telemetry" in res2.text
+        # Second call -> Must hit exact cache
+        res2 = await async_client.post(
+            "/api/v1/chat/stream",
+            headers={"Authorization": f"Bearer {token}"},
+            json=query_payload,
+        )
+        assert res2.status_code == 200
+        assert "semantic_cache" in res2.text
+        assert "cache_hit" in res2.text
+        assert "event: telemetry" in res2.text
+    finally:
+        get_settings.cache_clear()
 
 
 @pytest.mark.asyncio

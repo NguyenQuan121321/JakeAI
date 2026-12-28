@@ -215,6 +215,13 @@ jobs:
                       time.sleep(1.0)
           PY
 
+      - name: Verify Alembic Migrations (Upgrade -> Downgrade -> Upgrade)
+        run: |
+          cd backend
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+
       - name: Run Integration Tests Against Real Services
         run: |
           cd backend

@@ -193,7 +193,7 @@ async def test_tenant_isolation_langgraph_namespaced_threads() -> None:
 @pytest.mark.asyncio
 async def test_tenant_isolation_exact_and_semantic_cache() -> None:
     """Tenant A's cached response is never returned to Tenant B for identical or similar prompts."""
-    cache_mgr = SemanticCacheManager()
+    cache_mgr = SemanticCacheManager(enabled=True)
 
     tenant_a = "tenant-corp-a"
     tenant_b = "tenant-corp-b"

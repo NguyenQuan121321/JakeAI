@@ -167,25 +167,6 @@ export const handlers = [
     uptime_seconds: 86400,
   })),
 
-  http.get("*/api/v1/billing/subscription", () => HttpResponse.json({
-    tenant_id: "tenant_jakeai_core",
-    tier: "enterprise",
-    plan_name: "Enterprise Dedicated",
-    monthly_quota: 5000000,
-    features: ["byok", "rag", "audit"],
-    is_active: true,
-    expires_at: null,
-  })),
-  http.get("/api/v1/billing/subscription", () => HttpResponse.json({
-    tenant_id: "tenant_jakeai_core",
-    tier: "enterprise",
-    plan_name: "Enterprise Dedicated",
-    monthly_quota: 5000000,
-    features: ["byok", "rag", "audit"],
-    is_active: true,
-    expires_at: null,
-  })),
-
   // Admin & Identity Governance
   http.get("*/api/v1/admin/users", ({ request }) => handleAdminUsers(new URL(request.url))),
   http.get("/api/v1/admin/users", ({ request }) => handleAdminUsers(new URL(request.url))),

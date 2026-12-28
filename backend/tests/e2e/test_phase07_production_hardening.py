@@ -313,6 +313,8 @@ async def test_redis_outage_resilient_cooldown_and_recovery() -> None:
     """Verify SemanticCacheManager fails open on Redis outage and recovers after cooldown."""
     cache = get_semantic_cache_manager()
     cache.reset_metrics()
+    orig_enabled = cache._explicit_enabled
+    cache._explicit_enabled = True
 
     # Simulate failing Redis
     failing_redis = AsyncMock()
@@ -323,31 +325,34 @@ async def test_redis_outage_resilient_cooldown_and_recovery() -> None:
     cache.redis_client = failing_redis
     cache._redis_available = True
 
-    # 1. Call get: should catch ConnectionError, set cooldown, and return None without crash
-    res = await cache.get(
-        "Test prompt during Redis outage", tenant_id="tenant-resilience"
-    )
-    assert res is None
-    assert cache._redis_available is False
-    assert cache._redis_retry_after > time.time()
+    try:
+        # 1. Call get: should catch ConnectionError, set cooldown, and return None without crash
+        res = await cache.get(
+            "Test prompt during Redis outage", tenant_id="tenant-resilience"
+        )
+        assert res is None
+        assert cache._redis_available is False
+        assert cache._redis_retry_after > time.time()
 
-    # 2. Immediate second call: during cooldown, skips Redis and checks memory cleanly
-    res2 = await cache.get(
-        "Test prompt during Redis outage", tenant_id="tenant-resilience"
-    )
-    assert res2 is None
+        # 2. Immediate second call: during cooldown, skips Redis and checks memory cleanly
+        res2 = await cache.get(
+            "Test prompt during Redis outage", tenant_id="tenant-resilience"
+        )
+        assert res2 is None
 
-    # 3. Simulate Redis recovery after cooldown expires
-    cache._redis_retry_after = time.time() - 1.0
-    recovered_redis = AsyncMock()
-    recovered_redis.ping.return_value = True
-    recovered_redis.get.return_value = None
+        # 3. Simulate Redis recovery after cooldown expires
+        cache._redis_retry_after = time.time() - 1.0
+        recovered_redis = AsyncMock()
+        recovered_redis.ping.return_value = True
+        recovered_redis.get.return_value = None
 
-    with patch("redis.asyncio.from_url", return_value=recovered_redis):
-        cache.redis_client = None
-        # Call should re-probe Redis successfully
-        await cache.get("Probe after recovery", tenant_id="tenant-resilience")
-        assert cache._redis_available is True
+        with patch("redis.asyncio.from_url", return_value=recovered_redis):
+            cache.redis_client = None
+            # Call should re-probe Redis successfully
+            await cache.get("Probe after recovery", tenant_id="tenant-resilience")
+            assert cache._redis_available is True
+    finally:
+        cache._explicit_enabled = orig_enabled
 
 
 @pytest.mark.asyncio

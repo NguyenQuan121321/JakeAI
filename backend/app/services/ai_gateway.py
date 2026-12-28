@@ -8,7 +8,6 @@ Cost-optimizing reverse proxy providing:
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import logging
@@ -21,12 +20,11 @@ if TYPE_CHECKING:
 
 from pydantic import BaseModel, Field
 
-from app.core.byok import get_byok_manager
-from app.core.circuit_breaker import CircuitBreaker
+from app.core.circuit_breaker import CircuitBreaker, CircuitBreakerOpenException
 from app.core.llm_provider import (
     UpstreamLLMResponse,
-    call_upstream_llm,
     call_upstream_llm_detailed,
+    call_upstream_llm_stream_chunks,
 )
 from app.core.redis_client import (
     acquire_redis_client,
@@ -315,11 +313,10 @@ class GatewayInferenceProxy:
         tenant_id: str,
         request: GatewayChatRequest,
         correlation_id: str | None = None,
+        user_id: str = "system",
     ) -> GatewayChatResponse:
-        """Execute chat completion with Tier 1 Redis exact cache and quota deduction."""
-        # 1. Atomic quota reservation: the estimated model-visible envelope plus
-        # the completion ceiling is reserved up front (check + increment in one
-        # atomic step), so concurrent requests cannot oversubscribe the budget.
+        """Execute chat completion with optional Tier-1 exact cache and quota governance."""
+        start_t = time.perf_counter()
         raw_input_tokens = TokenAccounting.calculate_envelope_tokens(
             messages=request.messages,
             tools=request.tools,
@@ -338,7 +335,6 @@ class GatewayInferenceProxy:
         if reservation is None:
             raise ValueError(deny_msg or "Token budget quota exceeded")
 
-        # Extract last user message for display/optimization
         last_user_msg = (
             next(
                 (
@@ -351,7 +347,6 @@ class GatewayInferenceProxy:
             or ""
         )
 
-        # Build generation-relevant fields for canonical cache identity
         system_instructions = "\n".join(
             m.content or "" for m in request.messages if m.role == "system"
         )
@@ -362,14 +357,11 @@ class GatewayInferenceProxy:
             "temperature": request.temperature,
             "max_tokens": request.max_tokens,
         }
-
-        # Resolve provider through the authoritative provider registry so cache
-        # identity and BYOK injection match the routing/execution provider
         provider = get_provider_registry().resolve_provider_name_for_model(
             request.model
         )
 
-        # 2. Tier 1 Exact Match Cache
+        # Tier 1 Exact Match Cache (opt-in via EXACT_CACHE_ENABLED)
         cache_entry = await self.cache_mgr.get(
             last_user_msg,
             tenant_id=tenant_id,
@@ -383,12 +375,8 @@ class GatewayInferenceProxy:
             exact_only=True,
         )
         now_ts = int(time.time())
-        # Canonical model-visible input envelope tokens already computed above
-        # for the reservation (system instructions, conversation history, user
-        # query, tools, and RAG context).
 
         if cache_entry is not None:
-            # Output Guardrail leak check on cached response (OPS-03)
             from app.guardrails import GuardrailsEngine
             from app.telemetry.metrics import metrics
 
@@ -398,12 +386,12 @@ class GatewayInferenceProxy:
                 )
             )
             if cache_leaked:
+                await self.quota_mgr.finalize_reservation(reservation, 0, 0.0)
                 metrics.record_security_incident("OUTPUT_DATA_LEAKAGE", tenant_id)
-                raise ValueError(
+                raise RuntimeError(
                     "Output blocked due to security data leakage policy violation."
                 )
-            # Immediate zero-cost return: refund the reservation in full and
-            # record the cache-hit accounting entry.
+
             est_completion = max(1, estimate_tokens(cache_entry.response))
             req_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
             record = TokenAccounting.record_transaction(
@@ -426,6 +414,11 @@ class GatewayInferenceProxy:
                     raw_tokens=record.raw_input_tokens,
                     output_tokens=est_completion,
                     cache_type=cache_entry.cache_type or "exact",
+                    metadata={
+                        "source": "gateway",
+                        "user_id": user_id,
+                        "latency_ms": int((time.perf_counter() - start_t) * 1000.0),
+                    },
                 )
             return GatewayChatResponse(
                 id=req_id,
@@ -451,11 +444,7 @@ class GatewayInferenceProxy:
                 reduction_percentage=record.reduction_percentage,
             )
 
-        # 3. Dynamic BYOK Key Injection (decrypt transiently in memory)
-        byok_mgr = get_byok_manager()
-        byok_key = await byok_mgr.get_decrypted_key(tenant_id, provider)
-
-        # 4. Context Optimization via Tier 6 ContextOptimizer on dynamic input
+        # Context Optimization on dynamic input
         optimizer = get_context_optimizer()
         optimized_result = optimizer.optimize_dynamic_context(
             dynamic_context=last_user_msg,
@@ -463,7 +452,6 @@ class GatewayInferenceProxy:
         )
         effective_query = optimized_result.content or last_user_msg
 
-        # Tier 5: Two-Zone Prompt Compilation
         compiler = get_two_zone_compiler()
         compiled = compiler.partition_messages(request.messages)
         if effective_query and effective_query != last_user_msg:
@@ -474,10 +462,6 @@ class GatewayInferenceProxy:
                 tenant_id=tenant_id,
             )
 
-        # 5. Model Generation (Wrapped in CircuitBreaker)
-        upstream_response: UpstreamLLMResponse | None = None
-
-        # Prepare messages list preserving full conversation semantics
         messages_to_send: list[ChatMessage] = []
         found_last_user = False
         for m in reversed(request.messages):
@@ -496,6 +480,8 @@ class GatewayInferenceProxy:
                 messages_to_send.append(m)
         messages_to_send.reverse()
 
+        upstream_response: UpstreamLLMResponse | None = None
+
         async def call_model() -> str:
             nonlocal upstream_response
             upstream_res = await call_upstream_llm_detailed(
@@ -510,48 +496,31 @@ class GatewayInferenceProxy:
                 response_format=request.response_format,
                 correlation_id=correlation_id,
             )
-            if upstream_res:
-                upstream_response = upstream_res
-                return upstream_res.text
+            if upstream_res is None:
+                raise ProviderUnavailableError(
+                    message="All upstream providers failed for gateway inference",
+                    provider="ai_gateway",
+                    model=request.model,
+                    status_code=503,
+                )
+            upstream_response = upstream_res
+            return upstream_res.text
 
-            # Check legacy call_upstream_llm for backward-compatible mock overrides
-            legacy_text = await call_upstream_llm(
-                prompt=effective_query,
-                tenant_id=tenant_id,
-                model=request.model,
-                temperature=request.temperature,
-                max_tokens=request.max_tokens,
-                compiled_prompt=compiled,
-                tools=request.tools,
-                messages=messages_to_send,
-                correlation_id=correlation_id,
-            )
-            if legacy_text:
-                return legacy_text
-
-            # Total upstream failure must reach the circuit breaker as a
-            # failure (R-LOGIC-04): swallowing it here would record a success
-            # for a dead provider and the breaker could never trip.
+        try:
+            output_text = await self.breaker.call_with_fallback(call_model)
+        except CircuitBreakerOpenException:
+            await self.quota_mgr.finalize_reservation(reservation, 0, 0.0)
             raise ProviderUnavailableError(
-                message="All upstream providers failed for gateway inference",
+                message="Gateway circuit breaker is open; upstream providers temporarily unavailable",
                 provider="ai_gateway",
                 model=request.model,
-            )
+                status_code=503,
+            ) from None
+        except Exception:
+            await self.quota_mgr.finalize_reservation(reservation, 0, 0.0)
+            raise
 
-        def offline_fallback() -> str:
-            # Deterministic labeled response so the gateway keeps its
-            # no-HTTP-500 availability guarantee during total outages.
-            key_tag = " [BYOK active]" if byok_key else ""
-            return (
-                f"[JakeAI Gateway Response via {request.model}{key_tag}]\n"
-                f"Processed query: {effective_query[:120]}"
-            )
-
-        output_text = await self.breaker.call_with_fallback(
-            call_model, deterministic_fallback_fn=offline_fallback
-        )
-
-        # Output Inspection & Leakage Blocking (TASK OPS-03)
+        # Output Inspection & Leakage Blocking
         from app.guardrails import GuardrailsEngine
         from app.telemetry.metrics import metrics
 
@@ -559,38 +528,31 @@ class GatewayInferenceProxy:
             output_text, tenant_id
         )
         if leak_detected:
+            await self.quota_mgr.finalize_reservation(reservation, 0, 0.0)
             metrics.record_security_incident("OUTPUT_DATA_LEAKAGE", tenant_id)
-            raise ValueError(
+            raise RuntimeError(
                 "Output blocked due to security data leakage policy violation."
             )
         output_text = sanitized_output
 
-        completion_tokens = max(1, estimate_tokens(output_text))
-        req_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
-
         telemetry = upstream_response.telemetry if upstream_response else None
-        provider_cache_meta = (
-            telemetry.model_dump()
-            if telemetry
-            else {
-                "is_cache_eligible": compiled.is_cache_eligible,
-                "cache_hit": False,
-                "cached_tokens": 0,
-                "miss_reason": "offline_fallback",
-                "prefix_hash": compiled.static_prefix_hash,
-            }
+        telemetry_output = int(getattr(telemetry, "output_tokens", 0) or 0)
+        completion_tokens = (
+            telemetry_output
+            if telemetry_output > 0
+            else max(1, estimate_tokens(output_text))
         )
+        req_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+        latency_ms = int((time.perf_counter() - start_t) * 1000.0)
 
-        # Compute optimized input envelope tokens after dynamic optimization
+        provider_cache_meta = telemetry.model_dump() if telemetry else None
+
         optimized_input_tokens = TokenAccounting.calculate_envelope_tokens(
             messages=messages_to_send,
             tools=request.tools,
             model=request.model,
         )
         physical_tokens_pruned = max(0, raw_input_tokens - optimized_input_tokens)
-
-        # The model that actually served the request (failover/rerouting may
-        # select a different candidate than the requested one).
         served_model = (
             upstream_response.model
             if (
@@ -614,9 +576,6 @@ class GatewayInferenceProxy:
             provider_telemetry=telemetry,
         )
 
-        # 6. Populate Tier 1 Cache for future hits — only for genuine upstream
-        # responses (R-LOGIC-04): caching the offline-fallback text would serve
-        # the outage fallback as a cache hit even after providers recover.
         if upstream_response is not None:
             await self.cache_mgr.set(
                 prompt=last_user_msg,
@@ -631,11 +590,6 @@ class GatewayInferenceProxy:
                 generation_params=generation_params,
             )
 
-        # 7. Settlement happens exactly once, inside
-        # FinOpsService.record_upstream_inference (tokens + dollars, using the
-        # authoritative provider-reported totals when available, finalizing the
-        # pre-flight reservation). The gateway must NOT settle quota separately,
-        # or every request is double-counted.
         if record.tokens_saved > 0:
             await self.quota_mgr.record_tokens_saved(tenant_id, record.tokens_saved)
 
@@ -655,11 +609,14 @@ class GatewayInferenceProxy:
                 if telemetry
                 else 0,
                 reservation=reservation,
-                metadata={"prefix_hash": compiled.static_prefix_hash},
+                metadata={
+                    "source": "gateway",
+                    "user_id": user_id,
+                    "latency_ms": latency_ms,
+                    "prefix_hash": compiled.static_prefix_hash,
+                },
             )
         except Exception:
-            # Never mask a successful inference behind a settlement failure; the
-            # reservation stays counted (conservative) if finalization failed.
             logger.exception(
                 "FinOps settlement failed for request %s (tenant %s)", req_id, tenant_id
             )
@@ -667,9 +624,6 @@ class GatewayInferenceProxy:
         return GatewayChatResponse(
             id=req_id,
             created=now_ts,
-            # Report the model that actually served the request (failover or
-            # rerouting may select a different candidate than requested);
-            # accounting above already uses served_model.
             model=served_model,
             choices=[
                 {
@@ -681,9 +635,6 @@ class GatewayInferenceProxy:
             usage={
                 "prompt_tokens": record.optimized_input_tokens,
                 "completion_tokens": record.completion_tokens,
-                # OpenAI-compatible totals must equal prompt + completion. The
-                # provider-cache discount equivalent lives in the ledger record
-                # (effective_billed_tokens), not in the client-facing usage.
                 "total_tokens": record.optimized_input_tokens
                 + record.completion_tokens,
             },
@@ -699,12 +650,13 @@ class GatewayInferenceProxy:
         request: GatewayChatRequest,
         raw_request: Any = None,
         correlation_id: str | None = None,
+        user_id: str = "system",
     ) -> AsyncGenerator[str, None]:
-        """Stream OpenAI-compatible chat completion chunks via SSE."""
+        """Stream real upstream SSE chunks with pre-first-token failover and usage settlement."""
+        start_t = time.perf_counter()
         req_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         now_ts = int(time.time())
 
-        # Extract last user message for display/optimization
         last_user_msg = (
             next(
                 (
@@ -716,14 +668,13 @@ class GatewayInferenceProxy:
             )
             or ""
         )
-        # Compute canonical model-visible input envelope tokens across all dimensions
         raw_input_tokens = TokenAccounting.calculate_envelope_tokens(
             messages=request.messages,
             tools=request.tools,
             model=request.model,
         )
 
-        # 1. Atomic quota reservation (check + increment in one step, R-LOGIC-03)
+        # 1. Atomic quota reservation
         est_cost_usd = calculate_baseline_cost(
             model=request.model,
             raw_input_tokens=raw_input_tokens,
@@ -735,18 +686,8 @@ class GatewayInferenceProxy:
             estimated_cost_usd=est_cost_usd,
         )
         if reservation is None:
-            err_payload = {
-                "error": {
-                    "message": deny_msg or "Token budget quota exceeded",
-                    "type": "insufficient_quota",
-                    "param": None,
-                    "code": "quota_exceeded",
-                }
-            }
-            yield f"data: {json.dumps(err_payload)}\n\n"
-            return
+            raise ValueError(deny_msg or "Token budget quota exceeded")
 
-        # Build generation-relevant fields for canonical cache identity
         system_instructions = "\n".join(
             m.content or "" for m in request.messages if m.role == "system"
         )
@@ -761,7 +702,7 @@ class GatewayInferenceProxy:
             request.model
         )
 
-        # 2. Tier 1 Exact Match Cache (stream instant chunks)
+        # 2. Tier 1 Exact Match Cache (opt-in via EXACT_CACHE_ENABLED)
         cache_entry = await self.cache_mgr.get(
             last_user_msg,
             tenant_id=tenant_id,
@@ -775,7 +716,6 @@ class GatewayInferenceProxy:
             exact_only=True,
         )
         if cache_entry is not None:
-            # Output Guardrail leak check on cached response (OPS-03)
             from app.guardrails import GuardrailsEngine
             from app.telemetry.metrics import metrics
 
@@ -785,6 +725,7 @@ class GatewayInferenceProxy:
                 )
             )
             if cache_leaked:
+                await self.quota_mgr.finalize_reservation(reservation, 0, 0.0)
                 metrics.record_security_incident("OUTPUT_DATA_LEAKAGE", tenant_id)
                 err_payload = {
                     "error": {
@@ -795,26 +736,21 @@ class GatewayInferenceProxy:
                 yield f"data: {json.dumps(err_payload)}\n\n"
                 yield "data: [DONE]\n\n"
                 return
-            words = sanitized_cached.split(" ")
-            for i, word in enumerate(words):
-                if raw_request and await raw_request.is_disconnected():
-                    return
-                delta_content = word if i == 0 else f" {word}"
-                chunk = {
-                    "id": req_id,
-                    "object": "chat.completion.chunk",
-                    "created": now_ts,
-                    "model": request.model,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {"content": delta_content},
-                            "finish_reason": None,
-                        }
-                    ],
-                }
-                yield f"data: {json.dumps(chunk)}\n\n"
-                await asyncio.sleep(0.002)
+
+            chunk = {
+                "id": req_id,
+                "object": "chat.completion.chunk",
+                "created": now_ts,
+                "model": request.model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": sanitized_cached},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+            yield f"data: {json.dumps(chunk)}\n\n"
 
             final_chunk = {
                 "id": req_id,
@@ -843,8 +779,6 @@ class GatewayInferenceProxy:
                 cache_hit=True,
                 cache_type=cache_entry.cache_type or "exact",
             )
-            # Zero-cost hit: refund the reservation and record ledger accounting
-            # exactly like the non-stream path (R-LOGIC-03: no silent gaps).
             await self.quota_mgr.finalize_reservation(reservation, 0, 0.0)
             await self.quota_mgr.record_tokens_saved(tenant_id, record.tokens_saved)
             with contextlib.suppress(Exception):
@@ -855,146 +789,195 @@ class GatewayInferenceProxy:
                     raw_tokens=record.raw_input_tokens,
                     output_tokens=est_completion,
                     cache_type=cache_entry.cache_type or "exact",
+                    metadata={
+                        "source": "gateway",
+                        "user_id": user_id,
+                        "latency_ms": int((time.perf_counter() - start_t) * 1000.0),
+                    },
                 )
             return
 
-        # 3. Model Generation via Provider Stream or Fallback
+        # 3. True upstream SSE streaming with pre-first-token failover
         compiler = get_two_zone_compiler()
         compiled = compiler.partition_messages(request.messages)
+        streamed_parts: list[str] = []
+        stream_telemetry: Any | None = None
+        served_model = request.model
+        served_provider = provider
+        emitted_any = False
+        completed_cleanly = False
+        leak_blocked = False
+        disconnected = False
 
-        from app.core.llm_provider import call_upstream_llm
-
-        upstream_output_text = await call_upstream_llm(
-            prompt=last_user_msg,
-            tenant_id=tenant_id,
-            model=request.model,
-            temperature=request.temperature,
-            max_tokens=request.max_tokens,
-            compiled_prompt=compiled,
-            tools=request.tools,
-            messages=request.messages,
-            correlation_id=correlation_id,
-        )
-        if not upstream_output_text:
-            # Total upstream failure (R-LOGIC-04): the labeled fallback keeps
-            # the stream alive, but it must never be persisted into the cache
-            # as if it were a genuine provider response.
-            output_text = (
-                f"[JakeAI Gateway Stream via {request.model}]\n"
-                f"Processed query: {last_user_msg[:120]}"
-            )
-        else:
-            output_text = upstream_output_text
-
-        # Output Inspection & Leakage Blocking (TASK OPS-03)
         from app.guardrails import GuardrailsEngine
         from app.telemetry.metrics import metrics
 
-        sanitized_output, leak_detected = GuardrailsEngine.inspect_and_sanitize_output(
-            output_text, tenant_id
-        )
-        if leak_detected:
-            metrics.record_security_incident("OUTPUT_DATA_LEAKAGE", tenant_id)
-            err_payload = {
-                "error": {
-                    "message": "Output blocked due to security data leakage policy violation.",
-                    "type": "security_violation",
-                }
-            }
-            yield f"data: {json.dumps(err_payload)}\n\n"
-            yield "data: [DONE]\n\n"
-            return
-        output_text = sanitized_output
-
-        # Stream words as SSE chunks
-        words = output_text.split(" ")
-        streamed_words: list[str] = []
         try:
-            for i, word in enumerate(words):
-                if raw_request and await raw_request.is_disconnected():
-                    break
-                delta_content = word if i == 0 else f" {word}"
-                streamed_words.append(delta_content)
-                chunk = {
-                    "id": req_id,
-                    "object": "chat.completion.chunk",
-                    "created": now_ts,
-                    "model": request.model,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {"content": delta_content},
-                            "finish_reason": None,
-                        }
-                    ],
-                }
-                yield f"data: {json.dumps(chunk)}\n\n"
-                await asyncio.sleep(0.002)
-
-            final_chunk = {
-                "id": req_id,
-                "object": "chat.completion.chunk",
-                "created": now_ts,
-                "model": request.model,
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {},
-                        "finish_reason": "stop",
-                    }
-                ],
-            }
-            yield f"data: {json.dumps(final_chunk)}\n\n"
-            yield "data: [DONE]\n\n"
-        finally:
-            # Settle usage & populate cache even on disconnect. Settlement goes
-            # through FinOpsService exactly once (tokens + estimated dollars +
-            # ledger record, finalizing the reservation) instead of the former
-            # token-only quota increment that bypassed dollar budgets entirely.
-            completion_tokens = max(1, estimate_tokens("".join(streamed_words)))
-            record = TokenAccounting.record_transaction(
-                request_id=req_id,
+            async for up_chunk in call_upstream_llm_stream_chunks(
+                prompt=last_user_msg,
                 tenant_id=tenant_id,
                 model=request.model,
-                raw_input_tokens=raw_input_tokens,
-                optimized_input_tokens=raw_input_tokens,
-                completion_tokens=completion_tokens,
-                cache_hit=False,
-                cache_type="none",
-            )
-            try:
-                await get_finops_service().record_upstream_inference(
+                temperature=request.temperature,
+                max_tokens=request.max_tokens,
+                compiled_prompt=compiled,
+                tools=request.tools,
+                messages=request.messages,
+                response_format=request.response_format,
+                correlation_id=correlation_id,
+            ):
+                if raw_request and await raw_request.is_disconnected():
+                    disconnected = True
+                    break
+
+                if getattr(up_chunk, "model", None):
+                    served_model = up_chunk.model
+                if getattr(up_chunk, "provider", None):
+                    served_provider = up_chunk.provider
+                if getattr(up_chunk, "telemetry", None) is not None:
+                    stream_telemetry = up_chunk.telemetry
+
+                delta_text = getattr(up_chunk, "delta_text", "") or ""
+                finish_reason = getattr(up_chunk, "finish_reason", None)
+                tool_chunks = getattr(up_chunk, "tool_call_chunks", None)
+
+                if delta_text:
+                    sanitized_delta, leaked = (
+                        GuardrailsEngine.inspect_and_sanitize_output(
+                            delta_text, tenant_id
+                        )
+                    )
+                    if leaked:
+                        leak_blocked = True
+                        metrics.record_security_incident(
+                            "OUTPUT_DATA_LEAKAGE", tenant_id
+                        )
+                        err_payload = {
+                            "error": {
+                                "message": "Output blocked due to security data leakage policy violation.",
+                                "type": "security_violation",
+                            }
+                        }
+                        yield f"data: {json.dumps(err_payload)}\n\n"
+                        yield "data: [DONE]\n\n"
+                        break
+                    streamed_parts.append(sanitized_delta)
+                    delta_obj: dict[str, Any] = {"content": sanitized_delta}
+                else:
+                    delta_obj = {}
+
+                if tool_chunks:
+                    delta_obj["tool_calls"] = tool_chunks
+
+                if delta_obj or finish_reason:
+                    emitted_any = True
+                    chunk_payload = {
+                        "id": req_id,
+                        "object": "chat.completion.chunk",
+                        "created": now_ts,
+                        "model": served_model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": delta_obj,
+                                "finish_reason": finish_reason,
+                            }
+                        ],
+                    }
+                    yield f"data: {json.dumps(chunk_payload)}\n\n"
+
+            if not leak_blocked and not disconnected:
+                if not emitted_any:
+                    raise ProviderUnavailableError(
+                        message="All upstream providers returned an empty stream",
+                        provider="ai_gateway",
+                        model=request.model,
+                        status_code=503,
+                    )
+                completed_cleanly = True
+                yield "data: [DONE]\n\n"
+        finally:
+            if leak_blocked or not emitted_any:
+                with contextlib.suppress(Exception):
+                    await self.quota_mgr.finalize_reservation(reservation, 0, 0.0)
+            else:
+                full_output = "".join(streamed_parts)
+                latency_ms = int((time.perf_counter() - start_t) * 1000.0)
+                if stream_telemetry is not None:
+                    prov_usage: dict[str, Any] | None = (
+                        stream_telemetry.model_dump()
+                        if hasattr(stream_telemetry, "model_dump")
+                        else dict(stream_telemetry)
+                    )
+                    in_tokens = int(
+                        (prov_usage or {}).get("uncached_input_tokens", 0)
+                    ) + int((prov_usage or {}).get("cached_tokens", 0))
+                    out_tokens = int((prov_usage or {}).get("output_tokens", 0))
+                    cached_tokens = int((prov_usage or {}).get("cached_tokens", 0))
+                    cache_write_tokens = int(
+                        (prov_usage or {}).get("cache_write_tokens", 0)
+                    )
+                    if in_tokens == 0:
+                        in_tokens = raw_input_tokens
+                    if out_tokens == 0:
+                        out_tokens = max(1, estimate_tokens(full_output))
+                else:
+                    prov_usage = None
+                    in_tokens = raw_input_tokens
+                    out_tokens = max(1, estimate_tokens(full_output))
+                    cached_tokens = 0
+                    cache_write_tokens = 0
+
+                record = TokenAccounting.record_transaction(
                     request_id=req_id,
                     tenant_id=tenant_id,
-                    provider=provider,
-                    model=request.model,
-                    requested_model=request.model,
-                    raw_tokens=record.raw_input_tokens,
-                    optimized_tokens=record.optimized_input_tokens,
-                    output_tokens=record.completion_tokens,
-                    provider_usage=None,
-                    reservation=reservation,
-                    metadata={"route": "gateway_stream"},
+                    model=served_model,
+                    raw_input_tokens=raw_input_tokens,
+                    optimized_input_tokens=in_tokens,
+                    completion_tokens=out_tokens,
+                    cache_hit=False,
+                    cache_type="none",
+                    provider_telemetry=stream_telemetry,
                 )
-            except Exception:
-                logger.exception(
-                    "FinOps settlement failed for stream request %s (tenant %s)",
-                    req_id,
-                    tenant_id,
-                )
-            if len(streamed_words) == len(words) and upstream_output_text:
-                await self.cache_mgr.set(
-                    prompt=last_user_msg,
-                    tenant_id=tenant_id,
-                    response=output_text,
-                    model=request.model,
-                    provider=provider,
-                    system_instructions=system_instructions,
-                    messages=messages_as_dicts,
-                    tools=request.tools,
-                    response_format=request.response_format,
-                    generation_params=generation_params,
-                )
+                try:
+                    await get_finops_service().record_upstream_inference(
+                        request_id=req_id,
+                        tenant_id=tenant_id,
+                        provider=served_provider,
+                        model=served_model,
+                        requested_model=request.model,
+                        raw_tokens=record.raw_input_tokens,
+                        optimized_tokens=in_tokens,
+                        output_tokens=out_tokens,
+                        provider_usage=prov_usage,
+                        provider_cached_tokens=cached_tokens,
+                        provider_cache_write_tokens=cache_write_tokens,
+                        reservation=reservation,
+                        metadata={
+                            "route": "gateway_stream",
+                            "source": "gateway",
+                            "user_id": user_id,
+                            "latency_ms": latency_ms,
+                        },
+                    )
+                except Exception:
+                    logger.exception(
+                        "FinOps settlement failed for stream request %s (tenant %s)",
+                        req_id,
+                        tenant_id,
+                    )
+                if completed_cleanly and full_output:
+                    await self.cache_mgr.set(
+                        prompt=last_user_msg,
+                        tenant_id=tenant_id,
+                        response=full_output,
+                        model=request.model,
+                        provider=provider,
+                        system_instructions=system_instructions,
+                        messages=messages_as_dicts,
+                        tools=request.tools,
+                        response_format=request.response_format,
+                        generation_params=generation_params,
+                    )
 
 
 _quota_manager: QuotaManager | None = None

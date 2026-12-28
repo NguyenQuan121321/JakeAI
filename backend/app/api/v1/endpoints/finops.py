@@ -50,7 +50,7 @@ async def list_finops_transactions(
 ) -> Any:
     """Retrieve paginated per-request accounting records with separate token and cost metrics."""
     svc = get_finops_service()
-    return svc.get_transactions(
+    return await svc.get_transactions(
         tenant_id=context.tenant_id,
         period=period,
         limit=limit,
@@ -82,6 +82,7 @@ async def configure_tenant_budget(
         token_quota=request.token_quota,
         dollar_budget_usd=request.dollar_budget_usd,
         warning_threshold=request.warning_threshold,
+        updated_by=context.user_id,
     )
 
 
@@ -94,4 +95,6 @@ async def get_reconciliation_report(
 ) -> Any:
     """Retrieve reconciliation report comparing local planning estimates against authoritative provider truth."""
     svc = get_finops_service()
-    return svc.get_reconciliation_report(tenant_id=context.tenant_id, period=period)
+    return await svc.get_reconciliation_report(
+        tenant_id=context.tenant_id, period=period
+    )

@@ -218,11 +218,8 @@ def test_provider_adapters_delegate_credentials_to_canonical_byok() -> None:
     """
     adapters = [
         "anthropic.py",
-        "deepseek.py",
         "gemini.py",
-        "groq.py",
-        "openai.py",
-        "openrouter.py",
+        "openai_compatible.py",
     ]
     violations: list[str] = []
     for adapter in adapters:
@@ -256,7 +253,13 @@ def test_tool_instance_execute_has_single_production_call_site() -> None:
                 if isinstance(recv, ast.Attribute)
                 else ""
             )
-            if "registry" in ident or ident in {"loop", "runner", "self"}:
+            if "registry" in ident or ident in {
+                "loop",
+                "runner",
+                "self",
+                "session",
+                "cursor",
+            }:
                 continue
             if mod_name == "app.agent.tools.registry":
                 continue  # the canonical funnel itself

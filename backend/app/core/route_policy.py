@@ -29,13 +29,10 @@ USER_POLICY: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/rag/tasks/{task_id}"): ("rag:read",),
     ("POST", "/rag/query"): ("rag:read",),
     ("POST", "/rag/generate"): ("rag:read", "chat:write"),
-    ("POST", "/devops/audit-pr"): ("agent:execute",),
-    ("POST", "/devops/changelog"): ("agent:execute",),
     ("POST", "/gateway/chat/completions"): ("chat:write",),
     ("GET", "/gateway/models"): ("chat:read",),
     ("GET", "/gateway/quotas"): ("finops:read",),
     ("POST", "/gateway/quotas"): ("finops:write",),
-    ("GET", "/billing/subscription"): ("finops:read",),
     ("GET", "/analytics/dashboard"): ("ops:read",),
     ("GET", "/analytics/metrics"): ("ops:read",),
     ("GET", "/finops/summary"): ("finops:read",),
@@ -85,8 +82,6 @@ def policy_for(method: str, path: str) -> tuple[str, ...] | str | None:
         return "public"
     if suffix in {"/health/ready", "/metrics"}:
         return "operator"
-    if suffix == "/billing/webhook":
-        return "payment-signature"
     if suffix.startswith("/v1/"):
         suffix = "/gateway" + suffix[3:]
     if suffix.startswith("/internal/v1/coding/"):

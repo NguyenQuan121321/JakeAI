@@ -36,11 +36,18 @@ from app.optimizer.semantic_cache import (
     _compute_hash,
     compute_cache_identity,
 )
-from app.rag.embedding import TestOnlyFakeEmbeddingProvider
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _enable_exact_cache_for_module(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("EXACT_CACHE_ENABLED", "true")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 def unique_tenant(prefix: str) -> str:
@@ -113,7 +120,7 @@ def auth_headers(
 @pytest.mark.asyncio
 async def test_scenario_01_exact_cache_miss_set_hit_lifecycle() -> None:
     """First request misses, second identical request hits the exact tier."""
-    cache = SemanticCacheManager(similarity_threshold=2.0)
+    cache = SemanticCacheManager(enabled=True)
     tenant = unique_tenant("r03-lifecycle")
     await cache.invalidate(tenant)
 
@@ -217,7 +224,7 @@ async def test_scenario_02_exact_identity_dimension_isolation(
     dimension: str, changed_kwargs: dict[str, Any]
 ) -> None:
     """Changing any single generation-relevant dimension must miss."""
-    cache = SemanticCacheManager(similarity_threshold=2.0)
+    cache = SemanticCacheManager(enabled=True)
     tenant = unique_tenant("r03-dim")
     await cache.invalidate(tenant)
 
@@ -305,7 +312,7 @@ async def test_scenario_02_exact_identity_dimension_isolation(
 @pytest.mark.asyncio
 async def test_scenario_03_exact_cache_ttl_expiry() -> None:
     """Expired entries must not be served by the exact tier."""
-    cache = SemanticCacheManager(similarity_threshold=2.0)
+    cache = SemanticCacheManager(enabled=True)
     tenant = unique_tenant("r03-ttl")
     await cache.invalidate(tenant)
 
@@ -325,30 +332,15 @@ async def test_scenario_03_exact_cache_ttl_expiry() -> None:
 
 @pytest.mark.asyncio
 async def test_scenario_04_legacy_entries_must_not_hit() -> None:
-    """Legacy schema-version entries and legacy hash keys must never be served."""
-    cache = SemanticCacheManager(similarity_threshold=2.0)
+    """Legacy hash keys must never be served by the canonical exact cache."""
+    cache = SemanticCacheManager(enabled=True)
     tenant = unique_tenant("r03-legacy")
     await cache.invalidate(tenant)
 
     prompt = "Legacy compatibility probe"
-    legacy_vector = cache._embed_text(prompt)
 
-    # (a) Entry carrying a legacy cache-schema version must fail the
-    # semantic compatibility guardrail.
-    legacy_versioned = SemanticCacheEntry(
-        prompt=prompt,
-        response="Legacy v1 response",
-        tenant_id=tenant,
-        version="v1.0",
-        cached_at=time.time(),
-        ttl_seconds=3600,
-        vector=legacy_vector,
-    )
-    cache._memory_vectors[tenant] = [legacy_versioned]
-    assert await cache.get(prompt, tenant_id=tenant) is None
-
-    # (b) Entry stored under the legacy _compute_hash key layout must be
-    # unreachable: the exact tier looks up by canonical identity only.
+    # Entry stored under the legacy _compute_hash key layout must be unreachable:
+    # the exact tier looks up by canonical identity only.
     cache._memory_exact[_compute_hash(prompt, tenant)] = SemanticCacheEntry(
         prompt=prompt,
         response="Legacy hash-key response",
@@ -356,11 +348,10 @@ async def test_scenario_04_legacy_entries_must_not_hit() -> None:
         version="v1.0",
         cached_at=time.time(),
         ttl_seconds=3600,
-        vector=legacy_vector,
     )
     assert await cache.get(prompt, tenant_id=tenant) is None
 
-    # (c) The legacy hash layout differs from the canonical identity keys.
+    # The legacy hash layout differs from the canonical identity keys.
     current_identity = compute_cache_identity(
         tenant_id=tenant, messages=[{"role": "user", "content": prompt}]
     )
@@ -376,7 +367,7 @@ async def test_scenario_04_legacy_entries_must_not_hit() -> None:
 @pytest.mark.asyncio
 async def test_scenario_05_concurrent_set_get_no_cross_contamination() -> None:
     """Parallel set/get streams must not cross-contaminate or crash."""
-    cache = SemanticCacheManager(similarity_threshold=2.0)
+    cache = SemanticCacheManager(enabled=True)
     tenant = unique_tenant("r03-conc")
     await cache.invalidate(tenant)
 
@@ -408,7 +399,7 @@ async def test_scenario_05_concurrent_set_get_no_cross_contamination() -> None:
 @pytest.mark.asyncio
 async def test_scenario_06_metrics_accounting() -> None:
     """Hit/miss accounting must track exact hits, semantic hits and misses."""
-    cache = SemanticCacheManager(similarity_threshold=0.95)
+    cache = SemanticCacheManager(enabled=True)
     tenant = unique_tenant("r03-metrics")
     await cache.invalidate(tenant)
 
@@ -425,448 +416,40 @@ async def test_scenario_06_metrics_accounting() -> None:
         await cache.get("How do I reset my account password?", tenant_id=tenant)
         is not None
     )
-    # 4. semantic hit (near duplicate, real embeddings)
-    semantic_hit = await cache.get(
-        "How can I reset my account password?", tenant_id=tenant
+    # 4. non-exact variant misses (Tier-2 semantic cache removed in J2)
+    assert (
+        await cache.get("How can I reset my account password?", tenant_id=tenant)
+        is None
     )
-    assert semantic_hit is not None
-    assert semantic_hit.cache_type == "semantic"
     # 5. miss
     assert await cache.get("Unrelated metrics probe beta", tenant_id=tenant) is None
 
     metrics = cache.get_metrics()
     assert metrics["total_requests"] == 4
     assert metrics["exact_hits"] == 1
-    assert metrics["semantic_hits"] == 1
-    assert metrics["misses"] == 2
-    assert metrics["total_hits"] == 2
-    assert metrics["hit_rate_pct"] == 50.0
+    assert metrics["semantic_hits"] == 0
+    assert metrics["misses"] == 3
+    assert metrics["total_hits"] == 1
+    assert metrics["hit_rate_pct"] == 25.0
 
     cache.reset_metrics()
     assert cache.get_metrics()["total_requests"] == 0
 
 
 # ---------------------------------------------------------------------------
-# Section 2 — Semantic tier: real embeddings, isolation, guardrails, Qdrant
+# Section 2 — Opt-in EXACT_CACHE_ENABLED flag (Tier-2 Qdrant removed in J2)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_scenario_07_semantic_real_embeddings_near_duplicate_vs_unrelated() -> (
-    None
-):
-    """Real dense embeddings: near duplicate hits, unrelated query misses."""
-    cache = SemanticCacheManager(similarity_threshold=0.95)
-    tenant = unique_tenant("r03-semreal")
-    await cache.invalidate(tenant)
-
+async def test_exact_cache_disabled_by_default_bypasses_read_and_write() -> None:
+    """When EXACT_CACHE_ENABLED is false, ExactCacheManager is a strict no-op."""
+    cache = SemanticCacheManager(enabled=False)
+    tenant = unique_tenant("r03-disabled")
     await cache.set(
-        prompt="How do I reset my account password?",
-        tenant_id=tenant,
-        response="Use the password reset page.",
+        prompt="disabled probe", tenant_id=tenant, response="should not store"
     )
-
-    near_dup = await cache.get("How can I reset my account password?", tenant_id=tenant)
-    assert near_dup is not None
-    assert near_dup.cache_type == "semantic"
-    assert near_dup.similarity_score >= 0.95
-
-    unrelated = await cache.get("What is the capital city of France?", tenant_id=tenant)
-    assert unrelated is None
-
-
-@pytest.mark.asyncio
-async def test_scenario_08_semantic_tenant_isolation() -> None:
-    """Semantic tier must never serve entries across tenants."""
-    cache = SemanticCacheManager(similarity_threshold=0.95)
-    tenant_a = unique_tenant("r03-sem-iso-a")
-    tenant_b = unique_tenant("r03-sem-iso-b")
-
-    await cache.set(
-        prompt="Explain our data retention policy",
-        tenant_id=tenant_a,
-        response="Tenant A confidential policy answer",
-    )
-
-    # Exact identity differs by tenant; semantic tier must also reject.
-    cross_tenant = await cache.get(
-        "Explain our data retention policy", tenant_id=tenant_b
-    )
-    assert cross_tenant is None, "cross-tenant semantic hit"
-
-    same_tenant = await cache.get(
-        "Explain our data retention policy", tenant_id=tenant_a
-    )
-    assert same_tenant is not None
-    assert same_tenant.response == "Tenant A confidential policy answer"
-
-
-@pytest.mark.parametrize(
-    ("dimension", "changed"),
-    [
-        ("model", {"model": "claude-3-5-sonnet"}),
-        ("provider", {"provider": "anthropic"}),
-        (
-            "system_instructions",
-            {"system_instructions": "You are an XML generator."},
-        ),
-        ("tools", {"tools": [{"name": "delete_user"}]}),
-        ("response_format", {"response_format": None}),
-    ],
-)
-@pytest.mark.asyncio
-async def test_scenario_09_semantic_generation_compatibility_guardrails(
-    dimension: str, changed: dict[str, Any]
-) -> None:
-    """Semantic hits must be rejected when generation-relevant dims differ."""
-    cache = SemanticCacheManager(similarity_threshold=0.80)
-    tenant = unique_tenant("r03-semcompat")
-    await cache.invalidate(tenant)
-
-    await cache.set(
-        prompt="Generate JSON user profile",
-        tenant_id=tenant,
-        response='{"name": "Alice"}',
-        model="gpt-4o",
-        provider="openai",
-        system_instructions="You are a JSON generator.",
-        tools=[{"name": "lookup_user"}],
-        response_format={"type": "json_object"},
-    )
-
-    lookup: dict[str, Any] = {
-        "prompt": "Generate JSON user profile summary",
-        "tenant_id": tenant,
-        "model": "gpt-4o",
-        "provider": "openai",
-        "system_instructions": "You are a JSON generator.",
-        "tools": [{"name": "lookup_user"}],
-        "response_format": {"type": "json_object"},
-    }
-    lookup.update(changed)
-    hit = await cache.get(**lookup)
-    assert hit is None, f"semantic hit served despite '{dimension}' mismatch"
-
-
-@pytest.mark.asyncio
-async def test_scenario_10_semantic_generation_params_guardrail() -> None:
-    """Different generation parameters must block semantic reuse (R-FUNC-03 fix)."""
-    cache = SemanticCacheManager(similarity_threshold=0.95)
-    tenant = unique_tenant("r03-semparams")
-    await cache.invalidate(tenant)
-
-    await cache.set(
-        prompt="Draft an executive summary of the incident",
-        tenant_id=tenant,
-        response="Creative temperature 0.9 draft",
-        model="gpt-4o",
-        provider="openai",
-        generation_params={"temperature": 0.9, "max_tokens": 512},
-    )
-
-    # Same parameters, near-duplicate prompt -> semantic hit.
-    hit_same_params = await cache.get(
-        "Draft an executive summary of the security incident",
-        tenant_id=tenant,
-        model="gpt-4o",
-        provider="openai",
-        generation_params={"temperature": 0.9, "max_tokens": 512},
-    )
-    assert hit_same_params is not None
-    assert hit_same_params.cache_type == "semantic"
-
-    # Different temperature on the IDENTICAL prompt -> identity differs and
-    # the semantic tier must also refuse to cross the parameter boundary.
-    hit_diff_params = await cache.get(
-        "Draft an executive summary of the incident",
-        tenant_id=tenant,
-        model="gpt-4o",
-        provider="openai",
-        generation_params={"temperature": 0.0, "max_tokens": 512},
-    )
-    assert hit_diff_params is None, (
-        "semantic hit served although generation parameters differ"
-    )
-
-
-@pytest.mark.asyncio
-async def test_scenario_11_semantic_strict_model_provider_matching() -> None:
-    """No wildcard model/provider matching in the semantic tier (R-FUNC-03 fix)."""
-    cache = SemanticCacheManager(similarity_threshold=0.80)
-    tenant = unique_tenant("r03-semstrict")
-    await cache.invalidate(tenant)
-
-    # Entry pinned to gpt-4o; request without model ("default") must not hit.
-    await cache.set(
-        prompt="Summarize the compliance report",
-        tenant_id=tenant,
-        response="gpt-4o compliance summary",
-        model="gpt-4o",
-        provider="openai",
-    )
-    hit_default_request = await cache.get(
-        "Summarize the compliance report", tenant_id=tenant, model="default"
-    )
-    assert hit_default_request is None, (
-        "unpinned request served a response cached for a pinned model"
-    )
-
-    # Entry without a pinned model; request pinning gpt-4o must not hit.
-    tenant2 = unique_tenant("r03-semstrict2")
-    await cache.set(
-        prompt="Summarize the compliance report",
-        tenant_id=tenant2,
-        response="default-model compliance summary",
-        model="default",
-    )
-    hit_pinned_request = await cache.get(
-        "Summarize the compliance report", tenant_id=tenant2, model="gpt-4o"
-    )
-    assert hit_pinned_request is None, (
-        "pinned request served a response cached for the unpinned default model"
-    )
-
-    # Case normalization aligned with the identity function: GPT-4O/OpenAI
-    # normalize to the same generation dimensions. Using a near-duplicate
-    # prompt keeps the lookup on the semantic tier.
-    hit_case = await cache.get(
-        "Summarize the compliance report briefly",
-        tenant_id=tenant,
-        model="GPT-4O",
-        provider="OpenAI",
-    )
-    assert hit_case is not None
-    assert hit_case.cache_type == "semantic"
-
-
-@pytest.mark.asyncio
-async def test_scenario_12_semantic_similarity_threshold_boundary() -> None:
-    """Threshold is enforced: above hits, above-threshold-but-configured-higher misses."""
-    tenant = unique_tenant("r03-threshold")
-
-    strict_cache = SemanticCacheManager(similarity_threshold=0.999)
-    await strict_cache.set(
-        prompt="How do I rotate my API credentials?",
-        tenant_id=tenant,
-        response="Credential rotation guide",
-    )
-    strict_hit = await strict_cache.get(
-        "How can I rotate my API credentials?", tenant_id=tenant
-    )
-    assert strict_hit is None, "hit served below configured similarity threshold"
-
-    lenient_cache = SemanticCacheManager(similarity_threshold=0.90)
-    await lenient_cache.set(
-        prompt="How do I rotate my API credentials?",
-        tenant_id=tenant,
-        response="Credential rotation guide",
-    )
-    lenient_hit = await lenient_cache.get(
-        "How can I rotate my API credentials?", tenant_id=tenant
-    )
-    assert lenient_hit is not None
-    assert lenient_hit.cache_type == "semantic"
-    assert lenient_hit.similarity_score >= 0.90
-
-
-@pytest.mark.asyncio
-async def test_scenario_13_exact_only_bypasses_semantic_tier() -> None:
-    """exact_only lookups must never return semantic candidates."""
-    cache = SemanticCacheManager(similarity_threshold=0.90)
-    tenant = unique_tenant("r03-exactonly")
-    await cache.invalidate(tenant)
-
-    await cache.set(
-        prompt="Describe the reconciliation workflow",
-        tenant_id=tenant,
-        response="Reconciliation workflow description",
-    )
-    semantic_hit = await cache.get(
-        "Describe the account reconciliation workflow", tenant_id=tenant
-    )
-    assert semantic_hit is not None
-    assert semantic_hit.cache_type == "semantic"
-
-    exact_only = await cache.get(
-        "Describe the account reconciliation workflow",
-        tenant_id=tenant,
-        exact_only=True,
-    )
-    assert exact_only is None, "exact_only lookup returned a semantic candidate"
-
-
-@pytest.mark.asyncio
-async def test_scenario_14_semantic_never_replaces_exact_tier() -> None:
-    """An identical request must be served by the exact tier, not the semantic tier."""
-    cache = SemanticCacheManager(similarity_threshold=0.90)
-    tenant = unique_tenant("r03-precedence")
-    await cache.invalidate(tenant)
-
-    # Two semantically similar but distinct entries.
-    await cache.set(
-        prompt="Explain invoice factoring",
-        tenant_id=tenant,
-        response="Invoice factoring explanation",
-    )
-    await cache.set(
-        prompt="Explain invoice factoring and discounting",
-        tenant_id=tenant,
-        response="Factoring and discounting explanation",
-    )
-    hits_before = cache.metrics.exact_hits + cache.metrics.semantic_hits
-
-    # Identical replay of the second entry: exact tier must win.
-    hit = await cache.get("Explain invoice factoring and discounting", tenant_id=tenant)
-    assert hit is not None
-    assert hit.cache_type == "exact", "exact replay was served by the semantic tier"
-    assert hit.response == "Factoring and discounting explanation"
-    assert cache.metrics.exact_hits >= 1
-    assert cache.metrics.exact_hits + cache.metrics.semantic_hits == hits_before + 1
-
-
-@pytest.mark.asyncio
-async def test_scenario_15_qdrant_roundtrip_serves_after_restart_simulation() -> None:
-    """Real Qdrant client roundtrip: semantic hit must survive memory loss.
-
-    Regression for the dead ``AsyncQdrantClient.search`` call: the manager
-    must use the supported ``query_points`` API so cached semantic vectors
-    are actually retrievable from Qdrant after an in-process restart.
-    """
-    from qdrant_client import AsyncQdrantClient
-    from qdrant_client.http import models as qdrant_models
-
-    qdrant = AsyncQdrantClient(":memory:")
-    cache = SemanticCacheManager(
-        similarity_threshold=0.90,
-        qdrant_client=qdrant,
-        collection_name=f"r03_qdrant_roundtrip_{uuid.uuid4().hex[:8]}",
-    )
-    tenant = unique_tenant("r03-qdrant")
-
-    # Isolate the Qdrant path from the Redis exact tier (which is reachable
-    # in CI and would otherwise serve the identical replay before the
-    # semantic tier is consulted). The manager's own unavailability cooldown
-    # is the documented degradation mechanism for "Redis unreachable".
-    cache._redis_available = False
-    cache._redis_retry_after = time.time() + 3600.0
-
-    # An injected client bypasses the manager's auto-provisioning, so create
-    # the collection with the manager's actual embedding dimension.
-    dim = len(cache._embed_text("dimension probe"))
-    await qdrant.create_collection(
-        collection_name=cache.collection_name,
-        vectors_config=qdrant_models.VectorParams(
-            size=dim, distance=qdrant_models.Distance.COSINE
-        ),
-    )
-
-    await cache.set(
-        prompt="Outline the vendor onboarding checklist",
-        tenant_id=tenant,
-        response="Vendor onboarding checklist steps",
-        model="gpt-4o",
-        provider="openai",
-    )
-
-    count = await qdrant.count(cache.collection_name, exact=True)
-    assert count.count == 1, "semantic vector was not persisted to Qdrant"
-
-    # Simulate process restart: drop every in-process store.
-    cache._memory_exact.clear()
-    cache._memory_vectors.clear()
-
-    hit = await cache.get(
-        "Outline the vendor onboarding checklist",
-        tenant_id=tenant,
-        model="gpt-4o",
-        provider="openai",
-    )
-    assert hit is not None, (
-        "semantic entry not served from Qdrant after memory loss - "
-        "Qdrant search path is dead (query_points regression)"
-    )
-    assert hit.cache_type == "semantic"
-    assert hit.response == "Vendor onboarding checklist steps"
-
-    # Deterministic point identity: re-setting the same request must
-    # overwrite the same UUIDv5 point instead of duplicating it.
-    await cache.set(
-        prompt="Outline the vendor onboarding checklist",
-        tenant_id=tenant,
-        response="Vendor onboarding checklist steps v2",
-        model="gpt-4o",
-        provider="openai",
-    )
-    count_after_reset = await qdrant.count(cache.collection_name, exact=True)
-    assert count_after_reset.count == 1, "point identity is not deterministic"
-
-
-@pytest.mark.asyncio
-async def test_scenario_16_qdrant_expired_entry_not_served() -> None:
-    """Qdrant-backed semantic hits must respect TTL expiry."""
-    from qdrant_client import AsyncQdrantClient
-    from qdrant_client.http import models as qdrant_models
-
-    qdrant = AsyncQdrantClient(":memory:")
-    cache = SemanticCacheManager(
-        similarity_threshold=0.90,
-        qdrant_client=qdrant,
-        embedding_provider=TestOnlyFakeEmbeddingProvider(dimension=64),
-        collection_name=f"r03_qdrant_ttl_{uuid.uuid4().hex[:8]}",
-    )
-    tenant = unique_tenant("r03-qdrant-ttl")
-
-    dim = len(cache._embed_text("dimension probe"))
-    await qdrant.create_collection(
-        collection_name=cache.collection_name,
-        vectors_config=qdrant_models.VectorParams(
-            size=dim, distance=qdrant_models.Distance.COSINE
-        ),
-    )
-
-    await cache.set(
-        prompt="Temporary vector entry",
-        tenant_id=tenant,
-        response="Temporary response",
-        ttl_seconds=1,
-    )
-    cache._memory_exact.clear()
-    cache._memory_vectors.clear()
-
-    await asyncio.sleep(1.1)
-    hit = await cache.get("Temporary vector entry", tenant_id=tenant)
-    assert hit is None, "expired semantic entry was served from Qdrant"
-
-
-@pytest.mark.asyncio
-async def test_scenario_17_qdrant_tenant_filter_defense_in_depth() -> None:
-    """Qdrant candidate payloads from another tenant must be rejected."""
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    qdrant = AsyncMock()
-    qdrant.collection_exists.return_value = True
-    foreign_payload = {
-        "prompt": "Confidential roadmap question",
-        "response": "Confidential roadmap answer",
-        "tenant_id": "tenant-foreign",
-        "model": "default",
-        "provider": "generic",
-        "cached_at": time.time(),
-        "ttl_seconds": 3600,
-        "version": CACHE_VERSION,
-    }
-    qdrant.query_points.return_value = SimpleNamespace(
-        points=[SimpleNamespace(score=0.99, payload=foreign_payload, id="x")]
-    )
-
-    cache = SemanticCacheManager(
-        similarity_threshold=0.90,
-        qdrant_client=qdrant,
-        embedding_provider=TestOnlyFakeEmbeddingProvider(dimension=64),
-    )
-    hit = await cache.get("Confidential roadmap question", tenant_id="tenant-mine")
-    assert hit is None, "defense-in-depth tenant check failed"
+    assert await cache.get("disabled probe", tenant_id=tenant) is None
 
 
 # ---------------------------------------------------------------------------
@@ -1266,8 +849,8 @@ async def test_scenario_23_exact_entry_persists_across_manager_instances_via_red
     None
 ):
     """Real Redis roundtrip: an entry set by one manager is hit by another."""
-    manager_a = SemanticCacheManager()
-    manager_b = SemanticCacheManager()
+    manager_a = SemanticCacheManager(enabled=True)
+    manager_b = SemanticCacheManager(enabled=True)
     tenant = unique_tenant("r03-redis")
 
     await manager_a.set(
@@ -1302,8 +885,8 @@ async def test_scenario_23_exact_entry_persists_across_manager_instances_via_red
 @pytest.mark.asyncio
 async def test_scenario_24_redis_ttl_expiry_is_honored() -> None:
     """Real Redis TTL: expired exact entries must not be served cross-instance."""
-    manager_a = SemanticCacheManager()
-    manager_b = SemanticCacheManager()
+    manager_a = SemanticCacheManager(enabled=True)
+    manager_b = SemanticCacheManager(enabled=True)
     tenant = unique_tenant("r03-redis-ttl")
 
     await manager_a.set(
@@ -1328,7 +911,7 @@ async def test_scenario_24_redis_ttl_expiry_is_honored() -> None:
 @pytest.mark.asyncio
 async def test_scenario_25_get_and_set_use_one_identity_function() -> None:
     """SET and GET must derive the same key for equivalent request shapes."""
-    cache = SemanticCacheManager(similarity_threshold=2.0)
+    cache = SemanticCacheManager(enabled=True)
     tenant = unique_tenant("r03-symmetry")
     await cache.invalidate(tenant)
 

@@ -244,25 +244,14 @@ async def test_bad_inputs_and_absent_key_are_distinct(manager):
         manager.encrypt_key("long-enough", "")
 
 
-async def test_redis_store_check_does_not_require_config_get():
-    from unittest.mock import AsyncMock
+async def test_sql_store_check_succeeds_on_in_memory_sqlite():
+    from app.core.byok_storage import SQLBYOKStore
+    from app.db.session import close_db_engine
 
-    import redis.asyncio as aioredis
-
-    from app.core.byok_storage import RedisStore
-
-    store = RedisStore("redis://127.0.0.1:1/0")
-    mock_client = AsyncMock()
-    mock_client.ping.return_value = True
-    mock_client.config_get.side_effect = aioredis.ResponseError(
-        "ERR unknown command 'CONFIG'"
-    )
-    await store.client.aclose()
-    store.client = mock_client
-
+    await close_db_engine()
+    store = SQLBYOKStore()
     await store.check(durable=True)
-    mock_client.ping.assert_awaited_once()
-    mock_client.config_get.assert_not_awaited()
+    await close_db_engine()
 
 
 async def test_same_tenant_principal_can_decrypt_for_inference_cross_tenant_denied(

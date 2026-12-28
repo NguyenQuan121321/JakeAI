@@ -407,7 +407,7 @@ class TestComputeCacheIdentity:
 @pytest.mark.asyncio
 async def test_cache_miss_different_model() -> None:
     """Cache set with model A, get with model B => miss (no collision)."""
-    cache = SemanticCacheManager(default_ttl=300, similarity_threshold=2.0)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     tenant_id = "t_diff_model"
     await cache.invalidate(tenant_id)
     await cache.set(
@@ -433,7 +433,7 @@ async def test_cache_miss_different_model() -> None:
 @pytest.mark.asyncio
 async def test_cache_miss_different_provider() -> None:
     """Cache set with provider A, get with provider B => miss."""
-    cache = SemanticCacheManager(default_ttl=300, similarity_threshold=2.0)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     tenant_id = "t_diff_provider"
     await cache.invalidate(tenant_id)
     await cache.set(
@@ -458,7 +458,7 @@ async def test_cache_miss_different_provider() -> None:
 @pytest.mark.asyncio
 async def test_cache_miss_different_system_prompt() -> None:
     """Cache set with system prompt A, get with system prompt B => miss."""
-    cache = SemanticCacheManager(default_ttl=300, similarity_threshold=2.0)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     tenant_id = "t_diff_sys"
     await cache.invalidate(tenant_id)
     await cache.set(
@@ -491,7 +491,7 @@ async def test_cache_miss_different_system_prompt() -> None:
 @pytest.mark.asyncio
 async def test_cache_miss_different_history() -> None:
     """Cache set with history A, get with different history => miss."""
-    cache = SemanticCacheManager(default_ttl=300, similarity_threshold=2.0)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     tenant_id = "t_diff_hist"
     await cache.invalidate(tenant_id)
     await cache.set(
@@ -525,7 +525,7 @@ async def test_cache_miss_different_history() -> None:
 @pytest.mark.asyncio
 async def test_cache_miss_different_tools() -> None:
     """Cache set with tools, get without tools => miss (and vice versa)."""
-    cache = SemanticCacheManager(default_ttl=300, similarity_threshold=2.0)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     tenant_id = "t_diff_tools"
     await cache.invalidate(tenant_id)
 
@@ -606,7 +606,7 @@ async def test_cache_miss_different_tools() -> None:
 @pytest.mark.asyncio
 async def test_cache_miss_different_response_format() -> None:
     """Cache set with response_format=json, get without => miss (and vice versa)."""
-    cache = SemanticCacheManager(default_ttl=300, similarity_threshold=2.0)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     tenant_id = "t_diff_rf"
     await cache.invalidate(tenant_id)
     messages = [{"role": "user", "content": "Format query"}]
@@ -684,7 +684,7 @@ async def test_cache_miss_different_response_format() -> None:
 @pytest.mark.asyncio
 async def test_cache_miss_different_generation_params() -> None:
     """Cache set with temp=0.7, get with temp=0.0 => miss."""
-    cache = SemanticCacheManager(default_ttl=300, similarity_threshold=2.0)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     tenant_id = "t_diff_gen_params"
     await cache.invalidate(tenant_id)
     await cache.set(
@@ -711,7 +711,7 @@ async def test_cache_miss_different_generation_params() -> None:
 @pytest.mark.asyncio
 async def test_cache_hit_identical_request() -> None:
     """Identical requests => cache hit."""
-    cache = SemanticCacheManager(default_ttl=300, similarity_threshold=2.0)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     tenant_id = "t_hit_identical"
     await cache.invalidate(tenant_id)
     msgs = [
@@ -748,7 +748,7 @@ async def test_cache_hit_identical_request() -> None:
 @pytest.mark.asyncio
 async def test_cache_backward_compatibility() -> None:
     """Legacy callers (no messages/system_instructions) still work via synthesis."""
-    cache = SemanticCacheManager(default_ttl=300, similarity_threshold=2.0)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     tenant_id = "t_compat"
     await cache.invalidate(tenant_id)
 
@@ -768,7 +768,7 @@ async def test_cache_backward_compatibility() -> None:
 @pytest.mark.asyncio
 async def test_cache_parameters_dict_normalization_tools_and_rf() -> None:
     """Passing tools and response_format inside parameters dict derives identical cache identity."""
-    cache = SemanticCacheManager(default_ttl=300, similarity_threshold=2.0)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     tenant_id = "t_params_norm"
     await cache.invalidate(tenant_id)
 
@@ -903,8 +903,13 @@ async def test_gateway_exact_cache_isolation_across_dimensions() -> None:
             telemetry=ProviderCacheTelemetry(provider="test", model=model_name),
         )
 
-    with patch(
-        "app.services.ai_gateway.call_upstream_llm_detailed",
-        new=AsyncMock(side_effect=genuine_upstream),
-    ):
-        await _run_gateway_cache_isolation(proxy, req_base)
+    orig_enabled = proxy.cache_mgr._explicit_enabled
+    proxy.cache_mgr._explicit_enabled = True
+    try:
+        with patch(
+            "app.services.ai_gateway.call_upstream_llm_detailed",
+            new=AsyncMock(side_effect=genuine_upstream),
+        ):
+            await _run_gateway_cache_isolation(proxy, req_base)
+    finally:
+        proxy.cache_mgr._explicit_enabled = orig_enabled

@@ -2,10 +2,8 @@
 
 from app.api.v1.endpoints import (
     analytics,
-    billing,
     byok,
     chat,
-    devops,
     gateway,
     health,
     rag,
@@ -13,10 +11,8 @@ from app.api.v1.endpoints import (
 
 __all__ = [
     "analytics",
-    "billing",
     "byok",
     "chat",
-    "devops",
     "gateway",
     "health",
     "rag",

@@ -87,6 +87,11 @@ async def check_readiness() -> HealthResponse:
         "runtime": "operational",
     }
 
+    # Check PostgreSQL / SQL database
+    from app.db.session import check_db_health
+
+    components["database"] = "connected" if await check_db_health() else "unavailable"
+
     # Check Redis
     try:
         import redis.asyncio as aioredis

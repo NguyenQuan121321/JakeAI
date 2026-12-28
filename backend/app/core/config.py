@@ -50,9 +50,14 @@ class Settings(BaseSettings):
     OPERATOR_METRICS_SECRET: str = Field(default="", repr=False, exclude=True)
 
     # State, Caching & Vector Database
+    DATABASE_URL: str = Field(
+        default="sqlite+aiosqlite:///:memory:", repr=False, exclude=True
+    )
     REDIS_URL: str = "redis://localhost:6379/0"
     QDRANT_URL: str = "http://localhost:6333"
     QDRANT_API_KEY: str | None = None
+    EXACT_CACHE_ENABLED: bool = False
+    EXACT_CACHE_TTL_SECONDS: int = 300
 
     # Context & Data Management (RAG) Settings
     EMBEDDING_PROVIDER: str = "fastembed"
@@ -92,12 +97,9 @@ class Settings(BaseSettings):
     )
     BYOK_RETIRED_KEY_IDS: list[str] = []
     BYOK_RETIRED_KEY_HASHES: list[str] = []
-    BYOK_STORAGE_BACKEND: str = "redis"
-    BYOK_REDIS_URL: str = Field(default="", repr=False, exclude=True)
+    BYOK_STORAGE_BACKEND: str = "sql"
     FINNAPIGO_SERVICE_SECRET: str = Field(default="", repr=False, exclude=True)
     AUDIT_HMAC_KEY: str = Field(default="", repr=False, exclude=True)
-    PAYOS_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
-    PAYOS_CHECKSUM_KEY: str = Field(default="", repr=False, exclude=True)
     INTERNAL_GATEWAY_SECRET: str = Field(default="", repr=False, exclude=True)
 
     # Phase 07: Production Hardening, Timeouts & Safety Limits
@@ -134,7 +136,7 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Published signing key is retired in every environment"
                 )
-        if self.BYOK_STORAGE_BACKEND not in {"redis", "memory"}:
+        if self.BYOK_STORAGE_BACKEND not in {"sql", "memory"}:
             raise ValueError("Unsupported BYOK storage backend")
         if self.ENVIRONMENT.lower() != "production":
             return self
@@ -188,15 +190,19 @@ class Settings(BaseSettings):
                 for key in material
             ):
                 raise ValueError
-            if self.PAYOS_API_KEY:
-                material.append(decode_secret(self.PAYOS_CHECKSUM_KEY, encoding="hex"))
             if len(set(material)) != len(material):
                 raise ValueError
-            if self.BYOK_STORAGE_BACKEND != "redis" or not self.BYOK_REDIS_URL:
+            db_target = urlsplit(self.DATABASE_URL.strip())
+            if (
+                db_target.scheme not in {"postgresql+asyncpg", "postgresql", "postgres"}
+                or not db_target.hostname
+            ):
+                raise ValueError
+            if self.BYOK_STORAGE_BACKEND != "sql":
                 raise ValueError
         except ValueError:
             raise ValueError(
-                "Production secrets require distinct provisioned signing/internal/service/audit/encryption material, key IDs and dedicated Redis"
+                "Production secrets require distinct provisioned signing/internal/service/audit/encryption material, key IDs, and PostgreSQL DATABASE_URL"
             ) from None
         return self
 

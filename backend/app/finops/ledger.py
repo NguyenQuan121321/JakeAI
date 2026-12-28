@@ -1,17 +1,23 @@
-"""FinOps Transaction Ledger & Telemetry Storage for Phase 05.
+"""PostgreSQL-backed immutable FinOps Transaction Ledger.
 
-Provides an immutable, tenant-isolated accounting ledger:
-- Strictly multi-tenant partitioned: cross-tenant access mathematically blocked.
-- Zero secret leakage: all transaction metadata is sanitized before persistence.
-- Aggregation engine computing period summaries, savings breakdowns, and reconciliation truth.
+- PostgreSQL finops_ledger is the single durable source of truth.
+- Idempotency via UNIQUE (tenant_id, idempotency_key) + ON CONFLICT DO NOTHING.
+- Decimal precision for all monetary values and UTC TIMESTAMPTZ timestamps.
+- Bounded in-memory OrderedDict caches optional attribution details for the
+  active process only; ledger reads fall back cleanly to SQL rows after restart.
 """
 
 from __future__ import annotations
 
 import logging
-import time
-from collections import defaultdict
+import uuid
+from collections import OrderedDict
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
 
+from app.db.repositories.finops_repo import FinOpsRepository
+from app.db.session import get_db_session
 from app.finops.budget import get_budget_manager
 from app.finops.models import (
     FinOpsRecord,
@@ -23,14 +29,44 @@ from app.finops.models import (
 
 logger = logging.getLogger(__name__)
 
+_VALID_SOURCES = frozenset({"chat", "gateway", "agent", "rag", "embedding"})
+
+
+def _resolve_source(record: FinOpsRecord) -> str:
+    meta_source = str(record.metadata.get("source") or "").lower().strip()
+    if meta_source in _VALID_SOURCES:
+        return meta_source
+    route = str(record.metadata.get("route") or "").lower()
+    if "chat" in route:
+        return "chat"
+    if "agent" in route:
+        return "agent"
+    if "rag" in route:
+        return "rag"
+    if "embed" in route:
+        return "embedding"
+    return "gateway"
+
+
+def _parse_optional_uuid(raw: Any) -> uuid.UUID | None:
+    if isinstance(raw, uuid.UUID):
+        return raw
+    if isinstance(raw, str) and raw:
+        try:
+            return uuid.UUID(raw)
+        except ValueError:
+            return None
+    return None
+
 
 class FinOpsLedger:
-    """Thread-safe multi-tenant FinOps transaction ledger."""
+    """Durable multi-tenant FinOps transaction ledger backed by PostgreSQL."""
 
     def __init__(self, max_records_per_tenant: int = 10_000) -> None:
         self.max_records_per_tenant = max_records_per_tenant
-        # tenant_id -> list of FinOpsRecord
-        self._records: dict[str, list[FinOpsRecord]] = defaultdict(list)
+        # Small bounded cache of rich attribution metadata for active process only.
+        self._detail_cache: OrderedDict[tuple[str, str], FinOpsRecord] = OrderedDict()
+        self._detail_cache_limit = 1000
 
     def _sanitize_record(self, record: FinOpsRecord) -> FinOpsRecord:
         """Ensure no secrets or authorization credentials exist in metadata."""
@@ -43,19 +79,100 @@ class FinOpsLedger:
         record.metadata = clean_meta
         return record
 
-    def record(self, record: FinOpsRecord) -> FinOpsRecord:
-        """Store a new sanitized accounting record in tenant-scoped ledger."""
+    def _cache_detail(self, record: FinOpsRecord) -> None:
+        key = (record.tenant_id, record.request_id)
+        self._detail_cache[key] = record
+        self._detail_cache.move_to_end(key)
+        while len(self._detail_cache) > self._detail_cache_limit:
+            self._detail_cache.popitem(last=False)
+
+    @staticmethod
+    def _row_to_record(row: Any) -> FinOpsRecord:
+        cost_float = float(row.cost_usd)
+        total_input = int(row.input_tokens)
+        out_tokens = int(row.output_tokens)
+        return FinOpsRecord(
+            request_id=row.request_id or row.idempotency_key,
+            tenant_id=row.tenant_id,
+            provider=row.provider,
+            model=row.model,
+            timestamp=row.created_at.timestamp(),
+            estimated_local_tokens=total_input + out_tokens,
+            raw_tokens=total_input,
+            optimized_tokens=total_input,
+            physical_tokens_removed=0,
+            cached_tokens=0,
+            uncached_tokens=total_input,
+            output_tokens=out_tokens,
+            provider_reported_total=total_input + out_tokens,
+            baseline_cost_usd=cost_float,
+            estimated_cost_usd=cost_float,
+            actual_billed_cost_usd=cost_float,
+            effective_cost_usd=cost_float,
+            total_savings_usd=0.0,
+            savings_percentage=0.0,
+            savings_attribution=SavingsAttribution(),
+            reconciliation_status=ReconciliationStatus.AUTHORITATIVE,
+            is_cache_hit=(row.provider == "jakeai_cache"),
+            cache_type="exact" if row.provider == "jakeai_cache" else "none",
+            metadata={
+                "source": row.source,
+                "user_id": row.user_id,
+                "latency_ms": int(row.latency_ms),
+            },
+        )
+
+    async def record(
+        self,
+        record: FinOpsRecord,
+        *,
+        user_id: str | None = None,
+        idempotency_key: str | None = None,
+        latency_ms: int | None = None,
+    ) -> FinOpsRecord:
+        """Persist a sanitized accounting record idempotently in PostgreSQL."""
         clean_record = self._sanitize_record(record)
-        tenant_list = self._records[clean_record.tenant_id]
+        idem_key = (idempotency_key or clean_record.request_id)[:128]
+        actor = (
+            user_id or str(clean_record.metadata.get("user_id") or "") or "system"
+        )[:64]
+        raw_latency = (
+            latency_ms
+            if latency_ms is not None
+            else clean_record.metadata.get("latency_ms", 0)
+        )
+        safe_latency = max(0, int(float(raw_latency or 0)))
+        input_tokens = max(0, int(clean_record.optimized_tokens))
+        output_tokens = max(0, int(clean_record.output_tokens))
+        cost_decimal = Decimal(str(round(max(0.0, clean_record.effective_cost_usd), 8)))
+        created_at = datetime.fromtimestamp(clean_record.timestamp, tz=UTC)
 
-        tenant_list.append(clean_record)
-        # Maintain bounded ring-buffer
-        if len(tenant_list) > self.max_records_per_tenant:
-            tenant_list.pop(0)
+        async with get_db_session() as session:
+            repo = FinOpsRepository(session)
+            inserted = await repo.insert_ledger_entry(
+                clean_record.tenant_id,
+                user_id=actor,
+                idempotency_key=idem_key,
+                provider=clean_record.provider,
+                model=clean_record.model,
+                source=_resolve_source(clean_record),
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost_usd=cost_decimal,
+                latency_ms=safe_latency,
+                request_id=clean_record.request_id,
+                run_id=_parse_optional_uuid(clean_record.metadata.get("run_id")),
+                conversation_id=_parse_optional_uuid(
+                    clean_record.metadata.get("conversation_id")
+                ),
+                created_at=created_at,
+            )
 
+        if inserted:
+            self._cache_detail(clean_record)
         return clean_record
 
-    def get_records(
+    async def get_records(
         self,
         tenant_id: str,
         period: str | None = None,
@@ -63,19 +180,21 @@ class FinOpsLedger:
         offset: int = 0,
     ) -> list[FinOpsRecord]:
         """Retrieve paginated transaction records strictly scoped to tenant."""
-        all_records = self._records.get(tenant_id, [])
-        if period:
-            filtered = [
-                r
-                for r in all_records
-                if time.strftime("%Y-%m", time.gmtime(r.timestamp)) == period
-            ]
-        else:
-            filtered = all_records
+        async with get_db_session() as session:
+            repo = FinOpsRepository(session)
+            rows = await repo.list_ledger_entries(
+                tenant_id, period=period, limit=limit, offset=offset
+            )
 
-        # Newest first
-        sorted_records = list(reversed(filtered))
-        return sorted_records[offset : offset + limit]
+        results: list[FinOpsRecord] = []
+        for row in rows:
+            req_id = row.request_id or row.idempotency_key
+            cached = self._detail_cache.get((tenant_id, req_id))
+            if cached is not None:
+                results.append(cached)
+            else:
+                results.append(self._row_to_record(row))
+        return results
 
     async def get_summary(
         self,
@@ -83,13 +202,8 @@ class FinOpsLedger:
         period: str | None = None,
     ) -> FinOpsSummary:
         """Compute aggregated FinOps summary and savings attribution for tenant."""
-        p = period or time.strftime("%Y-%m")
-        all_records = self._records.get(tenant_id, [])
-        period_records = [
-            r
-            for r in all_records
-            if time.strftime("%Y-%m", time.gmtime(r.timestamp)) == p
-        ]
+        p = period or datetime.now(UTC).strftime("%Y-%m")
+        period_records = await self.get_records(tenant_id, period=p, limit=500)
 
         total_reqs = len(period_records)
         reconciled_count = sum(
@@ -110,8 +224,20 @@ class FinOpsLedger:
         total_uncached = sum(r.uncached_tokens for r in period_records)
         total_output = sum(r.output_tokens for r in period_records)
 
-        total_baseline_cost = round(sum(r.baseline_cost_usd for r in period_records), 6)
-        total_actual_cost = round(sum(r.effective_cost_usd for r in period_records), 6)
+        total_baseline_cost = float(
+            sum(
+                (Decimal(str(r.baseline_cost_usd)) for r in period_records),
+                Decimal("0"),
+            )
+        )
+        total_actual_cost = float(
+            sum(
+                (Decimal(str(r.effective_cost_usd)) for r in period_records),
+                Decimal("0"),
+            )
+        )
+        total_baseline_cost = round(total_baseline_cost, 6)
+        total_actual_cost = round(total_actual_cost, 6)
         total_savings = round(max(0.0, total_baseline_cost - total_actual_cost), 6)
 
         overall_savings_pct = (
@@ -176,19 +302,14 @@ class FinOpsLedger:
             budget_status=budget_status,
         )
 
-    def get_reconciliation_report(
+    async def get_reconciliation_report(
         self,
         tenant_id: str,
         period: str | None = None,
     ) -> ReconciliationReport:
         """Compute variance report between local estimates and provider authoritative reports."""
-        p = period or time.strftime("%Y-%m")
-        all_records = self._records.get(tenant_id, [])
-        period_records = [
-            r
-            for r in all_records
-            if time.strftime("%Y-%m", time.gmtime(r.timestamp)) == p
-        ]
+        p = period or datetime.now(UTC).strftime("%Y-%m")
+        period_records = await self.get_records(tenant_id, period=p, limit=500)
 
         reconciled = [
             r

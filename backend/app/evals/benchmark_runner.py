@@ -21,8 +21,14 @@ from pydantic import BaseModel, Field
 
 from app.evals.quality_oracle import QualityOracle, QualityScoreResult
 from app.optimizer.bpe_tokenizer import BPETokenizer
-from app.optimizer.contracts import EvaluationRecord
-from app.optimizer.cross_tier_pipeline import CrossTierPipeline
+from app.optimizer.context_optimizer import ContextOptimizer
+from app.optimizer.contracts import (
+    CrossTierResult,
+    EvaluationRecord,
+    ProviderCacheMetrics,
+    TokenMetrics,
+)
+from app.optimizer.prompt_compiler import PromptCompiler
 from app.optimizer.provider_pricing import CostMeasurement, measure_cost
 
 
@@ -70,7 +76,70 @@ class BenchmarkRunner:
 
         self.output_dir = Path(output_dir or "benchmark-results")
         self.tokenizer = BPETokenizer()
-        self.pipeline = CrossTierPipeline(tokenizer=self.tokenizer)
+        self.compiler = PromptCompiler()
+        self.optimizer = ContextOptimizer()
+
+    async def _compile_and_optimize(
+        self,
+        *,
+        system_instruction: str,
+        user_query: str,
+        dynamic_context: str,
+        model: str,
+        workload_type: str,
+    ) -> CrossTierResult:
+        initial = self.compiler.compile(
+            system_instruction=system_instruction,
+            user_query=user_query,
+            dynamic_context=dynamic_context,
+            model=model,
+        )
+        optimized = self.optimizer.optimize_dynamic_context(
+            dynamic_context=dynamic_context,
+            user_query=user_query,
+            workload_type=workload_type,
+        )
+        suffix_parts = [
+            p.strip() for p in (optimized.content, user_query) if p and p.strip()
+        ]
+        effective_zone2 = "\n\n".join(suffix_parts)
+        z1_tokens = self.tokenizer.count_tokens(
+            initial.zone1_static_prefix, model=model
+        )
+        z2_raw = self.tokenizer.count_tokens(initial.zone2_dynamic_suffix, model=model)
+        z2_opt = self.tokenizer.count_tokens(effective_zone2, model=model)
+        total_raw = z1_tokens + z2_raw
+        total_opt = z1_tokens + z2_opt
+        removed = max(0, total_raw - total_opt)
+        final_env = self.compiler.compile(
+            system_instruction=initial.zone1_static_prefix,
+            user_query=effective_zone2,
+            model=model,
+        )
+        return CrossTierResult(
+            raw_context=initial.full_prompt,
+            compiled_prompt=final_env,
+            optimized_context=optimized,
+            token_metrics=TokenMetrics(
+                tokenizer=(
+                    f"tiktoken/{self.tokenizer.default_encoding_name}"
+                    if self.tokenizer.is_native_bpe
+                    else "calibrated-bpe-heuristic"
+                ),
+                input_tokens=total_opt,
+                removed_tokens=removed,
+                raw_tokens=total_raw,
+                optimized_tokens=total_opt,
+                reduction_ratio=round(removed / total_raw, 4) if total_raw > 0 else 0.0,
+            ),
+            provider_cache_metrics=ProviderCacheMetrics(
+                eligible=final_env.is_cache_eligible,
+                uncached_input_tokens=total_opt,
+            ),
+            fallback_used=optimized.fallback_used,
+            fallback_reason=optimized.fallback_reason,
+            transformations=list(optimized.transformations),
+        )
 
     def load_dataset(self) -> list[dict[str, Any]]:
         """Load and parse the versioned workload evaluation dataset."""
@@ -101,7 +170,7 @@ class BenchmarkRunner:
         output_tokens = self.tokenizer.count_tokens(ground_truth)
 
         # 2. Optimized Pipeline Execution
-        pipeline_res = await self.pipeline.process(
+        pipeline_res = await self._compile_and_optimize(
             system_instruction=sys_inst,
             user_query=user_query,
             dynamic_context=dynamic_context,

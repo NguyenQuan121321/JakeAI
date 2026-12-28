@@ -59,7 +59,6 @@ export type DocumentChunk = Schemas["DocumentChunk"];
 export type HealthResponse = Schemas["HealthResponse"];
 export type AnalyticsDashboard = Schemas["AnalyticsDashboard"];
 export type MetricsSnapshot = Schemas["MetricsSnapshot"];
-export type SubscriptionInfo = Schemas["SubscriptionInfo"];
 
 // Chat Stream
 export type ChatStreamRequest = Schemas["ChatStreamRequest"];

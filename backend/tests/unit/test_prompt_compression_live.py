@@ -10,7 +10,6 @@ Verifies:
 
 from __future__ import annotations
 
-import warnings
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -20,11 +19,7 @@ from app.agent.backends.jakeai import JakeAIBackend
 from app.api.v1.endpoints.chat import generate_chat_stream
 from app.core.context import TenantContext
 from app.optimizer.context_optimizer import ContextOptimizer, WorkloadType
-from app.optimizer.retrieval_compressor import (
-    RetrievalCompressionResult,
-    get_retrieval_compressor,
-)
-from app.rag.context_selector import ContextSelector
+from app.rag.context_selector import ContextSelector, RetrievalCompressionResult
 from app.rag.models import DocumentChunk
 
 
@@ -82,24 +77,7 @@ def test_context_selector_compress_rag_context_string() -> None:
     assert "[SEC-2026-Q1]" in res.citations_preserved
 
 
-def test_retrieval_compressor_deprecation_and_delegation() -> None:
-    """Verify RetrievalCompressor emits DeprecationWarning and delegates to ContextSelector."""
-    compressor = get_retrieval_compressor()
-    rag_text = (
-        "=== DOCUMENT EXCERPT [SEC-Q2-P5] ===\n"
-        "Cloud ARR surpassed $200.0M.\n"
-        "All rights reserved. Confidential.\n"
-    )
-
-    with warnings.catch_warnings(record=True) as recorded:
-        warnings.simplefilter("always")
-        res = compressor.compress_rag_context_string(rag_text)
-        assert len(recorded) >= 1
-        assert issubclass(recorded[0].category, DeprecationWarning)
-        assert "RetrievalCompressor is deprecated" in str(recorded[0].message)
-
-    assert "$200.0M" in res.compressed_text
-    assert "[SEC-Q2-P5]" in res.compressed_text
+# Deprecated RetrievalCompressor was removed in J2; ContextSelector is canonical.
 
 
 def test_context_optimizer_quality_guardrails_empty_fallback() -> None:

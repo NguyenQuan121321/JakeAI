@@ -85,22 +85,7 @@ async def test_negative_400_bad_request_unsupported_byok_provider(
     assert response.json()["detail"] == "BYOK_UNSUPPORTED_PROVIDER"
 
 
-@pytest.mark.asyncio
-async def test_negative_400_bad_request_billing_webhook_invalid_hmac(
-    async_client: AsyncClient,
-) -> None:
-    """POST /api/v1/billing/webhook rejects invalid HMAC-SHA256 signature with 400."""
-    response = await async_client.post(
-        "/api/v1/billing/webhook",
-        json={
-            "code": "00",
-            "desc": "success",
-            "data": {"orderCode": 12345, "amount": 50000},
-            "signature": "invalid_hmac_hex_digest_value",
-        },
-    )
-    assert response.status_code == 400
-    assert "Invalid HMAC signature" in response.json()["detail"]
+# Removed obsolete billing webhook test (out-of-scope in J2).
 
 
 @pytest.mark.asyncio
@@ -629,10 +614,10 @@ async def test_negative_429_too_many_requests_provider_rate_limit_with_retry_aft
 async def test_negative_500_internal_server_error_preserves_correlation_id(
     monkeypatch,
 ) -> None:
-    from app.services.billing import get_billing_service
+    from app.services.analytics import get_analytics_service
 
     monkeypatch.setattr(
-        get_billing_service(),
+        get_analytics_service(),
         "get_dashboard_metrics",
         AsyncMock(
             side_effect=RuntimeError("synthetic-credential-canary-must-not-escape")

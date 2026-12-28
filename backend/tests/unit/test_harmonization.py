@@ -99,9 +99,21 @@ async def test_ai_gateway_calls_upstream_llm_when_available() -> None:
         messages=[{"role": "user", "content": "Unique query for gateway live test"}],
     )
 
+    from app.providers.base import ProviderCacheTelemetry, UpstreamLLMResponse
+
+    async def fake_detailed(*_args, **_kwargs) -> UpstreamLLMResponse:
+        return UpstreamLLMResponse(
+            text="Live upstream generation from provider",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini", model="gemini-1.5-flash"
+            ),
+        )
+
     with patch(
-        "app.services.ai_gateway.call_upstream_llm",
-        return_value="Live upstream generation from provider",
+        "app.services.ai_gateway.call_upstream_llm_detailed",
+        side_effect=fake_detailed,
     ):
         res = await proxy.chat_completions(tenant_id="tenant-gw-llm", request=req)
         assert (

@@ -30,7 +30,6 @@ from fastapi import HTTPException
 
 from app.agent.state.checkpoint import CheckpointManager
 from app.agent.state.models import RunState, RunStatus
-from app.core.byok import BYOKManager
 from app.core.config import get_settings
 from app.core.rate_limiter import TokenBucketRateLimiter
 from app.core.security import check_token_denylist
@@ -200,61 +199,14 @@ class TestRedisIntegrationAuthorities:
         budget_settled = await finops.get_budget_status(tenant_id)
         assert budget_settled.tokens_used == 250
 
-    async def test_byok_manager_vault_encryption(self) -> None:
-        """Authority 5: BYOKManager credential encryption and Redis storage."""
-        if not REDIS_AVAILABLE:
-            pytest.skip(
-                "BLOCKED: actual BYOK Redis integration requires reachable isolated Redis"
-            )
-        from app.core.byok_storage import BYOKError, RedisStore
-        from app.core.config import get_settings
-
-        byok = BYOKManager(store=RedisStore(get_settings().REDIS_URL))
-        tenant_id = f"tenant-byok-{uuid.uuid4().hex[:8]}"
-        secret_api_key = "sk-live-secret-test-key-12345678"
-
-        # Store key
-        entry = await byok.store_key(
-            tenant_id=tenant_id,
-            provider="openai",
-            api_key=secret_api_key,
-        )
-        assert entry["status"] == "configured"
-        assert entry["masked_key"] == "********"
-
-        # Decrypt key
-        decrypted = await byok.get_decrypted_key(tenant_id=tenant_id, provider="openai")
-        assert decrypted == secret_api_key
-
-        # Key rotation
-        new_key = "sk-live-rotated-key-87654321"
-        rotated = await byok.rotate_key(
-            tenant_id=tenant_id, provider="openai", new_api_key=new_key
-        )
-        assert rotated["status"] == "configured"
-        assert (
-            await byok.get_decrypted_key(tenant_id=tenant_id, provider="openai")
-            == new_key
-        )
-
-        # Key revocation
-        await byok.revoke_key(tenant_id=tenant_id, provider="openai")
-        with pytest.raises(BYOKError, match="BYOK_REVOKED"):
-            await byok.get_decrypted_key(tenant_id=tenant_id, provider="openai")
-        await byok.delete_key(tenant_id, "openai")
-        await byok.store.client.aclose()
+    # BYOK vault moved from Redis to PostgreSQL in J2 (tested in test_sql_persistence_integration.py).
 
     async def test_semantic_cache_exact_tier_redis(
         self,
         fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
     ) -> None:
-        """Authority 6: SemanticCacheManager Tier 1 exact match lifecycle."""
-        cache = SemanticCacheManager(
-            similarity_threshold=0.90,
-            default_ttl=120,
-            embedding_provider=fake_embedding_provider,
-            collection_name=f"test_redis_cache_{uuid.uuid4().hex[:8]}",
-        )
+        """Authority 6: ExactCacheManager Tier 1 exact match lifecycle."""
+        cache = SemanticCacheManager(default_ttl=120, enabled=True)
         tenant_id = f"tenant-cache-{uuid.uuid4().hex[:8]}"
         prompt = "What is the capital of Vietnam?"
         response_text = "Hanoi is the capital of Vietnam."

@@ -28,8 +28,6 @@ Also verifies:
 """
 
 import asyncio
-import hashlib
-import hmac
 import time
 from typing import Any
 
@@ -83,8 +81,8 @@ def auth_headers(
 
 
 @pytest.mark.asyncio
-async def test_all_51_endpoints_accounted_in_openapi() -> None:
-    """Verify runtime OpenAPI specification registers exactly 51 endpoints matching contract."""
+async def test_all_47_endpoints_accounted_in_openapi() -> None:
+    """Verify runtime OpenAPI specification registers exactly 47 endpoints matching contract."""
     openapi = app.openapi()
     paths = openapi.get("paths", {})
     ops = [
@@ -93,8 +91,8 @@ async def test_all_51_endpoints_accounted_in_openapi() -> None:
         for m in methods
         if m in ("get", "post", "put", "delete", "patch")
     ]
-    assert len(ops) == 51, (
-        f"Expected exactly 51 endpoint operations, found {len(ops)}: {ops}"
+    assert len(ops) == 47, (
+        f"Expected exactly 47 endpoint operations, found {len(ops)}: {ops}"
     )
 
 
@@ -229,9 +227,49 @@ async def test_gateway_quotas_endpoints(async_client: AsyncClient, prefix: str) 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("prefix", ["/v1", "/api/v1/gateway"])
 async def test_gateway_chat_completions_sync_and_stream(
-    async_client: AsyncClient, prefix: str
+    async_client: AsyncClient, prefix: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify POST /chat/completions with sync and streaming modes."""
+    from app.providers.base import (
+        ProviderCacheTelemetry,
+        StreamChunk,
+        UpstreamLLMResponse,
+    )
+
+    async def fake_complete(*_args: Any, **_kwargs: Any) -> UpstreamLLMResponse:
+        return UpstreamLLMResponse(
+            text="Hello from JakeAI Gateway test double.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=10,
+                output_tokens=8,
+            ),
+        )
+
+    async def fake_stream(*_args: Any, **_kwargs: Any):
+        yield StreamChunk(
+            delta_text="Streamed chunk.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=6,
+                output_tokens=3,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.services.ai_gateway.call_upstream_llm_detailed", fake_complete
+    )
+    monkeypatch.setattr(
+        "app.services.ai_gateway.call_upstream_llm_stream_chunks", fake_stream
+    )
+
     headers = auth_headers(tenant_id="tenant-gw-chat")
 
     # Sync chat completion
@@ -474,108 +512,7 @@ async def test_byok_lifecycle_endpoints(
     assert r_bad_del.status_code == 400
 
 
-# ==============================================================================
-# 8. DevOps PR Review & Changelog Endpoints (2 Endpoints)
-# ==============================================================================
-
-
-@pytest.mark.asyncio
-async def test_devops_endpoints(async_client: AsyncClient) -> None:
-    """Verify POST /api/v1/devops/audit-pr and POST /api/v1/devops/changelog."""
-    headers = auth_headers(tenant_id="tenant-devops-test")
-
-    # 1. Audit PR
-    r_audit = await async_client.post(
-        "/api/v1/devops/audit-pr",
-        headers=headers,
-        json={
-            "repo": "enterprise/core-service",
-            "pr_number": 101,
-            "title": "feat: add user authentication",
-            "raw_diff": "diff --git a/app.py b/app.py\n+def login(): pass",
-        },
-    )
-    assert r_audit.status_code == 200
-    assert "verdict" in r_audit.json()
-
-    # 2. Changelog Generation
-    r_log = await async_client.post(
-        "/api/v1/devops/changelog",
-        headers=headers,
-        json={"pr_titles": ["feat: add user auth", "fix: resolve timeout"]},
-    )
-    assert r_log.status_code == 200
-    assert "changelog_markdown" in r_log.json()
-
-    # 3. Changelog Generation with webhook broadcast
-    from unittest.mock import AsyncMock
-
-    from app.services.devops_bot import get_audit_bot
-
-    bot = get_audit_bot()
-    original_broadcast = bot.broadcast_to_webhook
-    bot.broadcast_to_webhook = AsyncMock(return_value=True)  # type: ignore[method-assign]
-    try:
-        r_log_webhook = await async_client.post(
-            "/api/v1/devops/changelog",
-            headers=headers,
-            json={
-                "pr_titles": ["feat: add user auth"],
-                "webhook_url": "https://hooks.slack.com/services/T00/B00/X00",
-            },
-        )
-        assert r_log_webhook.status_code == 503
-        bot.broadcast_to_webhook.assert_not_called()
-    finally:
-        bot.broadcast_to_webhook = original_broadcast  # type: ignore[method-assign]
-
-
-# ==============================================================================
-# 9. Automated Billing & Webhook Endpoints (2 Endpoints)
-# ==============================================================================
-
-
-@pytest.mark.asyncio
-async def test_billing_endpoints(async_client: AsyncClient) -> None:
-    """Verify GET subscription and POST webhook with HMAC-SHA256 verification."""
-    settings = get_settings()
-    headers = auth_headers(tenant_id="tenant-billing-test")
-
-    # 1. GET subscription
-    r_sub = await async_client.get("/api/v1/billing/subscription", headers=headers)
-    assert r_sub.status_code == 200
-    assert "tier" in r_sub.json()
-
-    # 2. POST webhook with invalid HMAC signature -> 400
-    data = {
-        "amount": 2500000,
-        "description": "JAKEAI tenant-billing-test enterprise",
-        "orderCode": 9999,
-    }
-    r_bad = await async_client.post(
-        "/api/v1/billing/webhook",
-        json={
-            "code": "00",
-            "desc": "success",
-            "data": data,
-            "signature": "invalid-sig",
-        },
-    )
-    assert r_bad.status_code == 400
-
-    # 3. POST webhook with valid HMAC signature -> 200
-    key = settings.PAYOS_CHECKSUM_KEY.encode("utf-8")
-    sorted_keys = sorted(data.keys())
-    sign_string = "&".join(f"{k}={data[k]}" for k in sorted_keys if k != "signature")
-    sig = hmac.new(key, sign_string.encode("utf-8"), hashlib.sha256).hexdigest()
-
-    r_good = await async_client.post(
-        "/api/v1/billing/webhook",
-        json={"code": "00", "desc": "success", "data": data, "signature": sig},
-    )
-    assert r_good.status_code == 503
-    after = await async_client.get("/api/v1/billing/subscription", headers=headers)
-    assert after.json() == r_sub.json()
+# DevOps PR Review & PayOS Billing endpoints were removed in J2.
 
 
 # ==============================================================================

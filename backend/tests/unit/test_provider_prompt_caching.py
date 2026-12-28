@@ -20,18 +20,12 @@ import pytest
 
 from app.core.config import Settings
 from app.core.llm_provider import call_upstream_llm_detailed
-from app.optimizer.provider_cache_policy import (
-    CacheMissReason,
-    ProviderCacheStatus,
-    evaluate_cache_eligibility,
-    get_provider_adapter,
-    get_provider_cache_policy,
-)
 from app.optimizer.provider_pricing import (
     calculate_provider_costs,
     get_model_pricing,
 )
 from app.optimizer.two_zone_compiler import TwoZonePromptCompiler
+from app.providers.base import CacheMissReason
 from app.services.ai_gateway import (
     GatewayChatRequest,
     GatewayChatResponse,
@@ -42,67 +36,7 @@ from app.services.ai_gateway import (
 _RealAsyncClient = httpx.AsyncClient
 
 
-def test_provider_cache_policy_classification() -> None:
-    """Verifies that all provider families are correctly categorized per Tier 5 specs."""
-    anthropic = get_provider_cache_policy("claude-3-5-sonnet-20241022")
-    assert anthropic.status == ProviderCacheStatus.SUPPORTED
-    assert anthropic.min_cache_tokens == 1024
-    assert anthropic.explicit_breakpoint_required is True
-    assert anthropic.supports_cache_write_telemetry is True
-    assert anthropic.supports_cache_read_telemetry is True
-
-    openai = get_provider_cache_policy("gpt-4o")
-    assert openai.status == ProviderCacheStatus.SUPPORTED
-    assert openai.min_cache_tokens == 1024
-    assert openai.explicit_breakpoint_required is False
-    assert openai.supports_cache_read_telemetry is True
-
-    deepseek = get_provider_cache_policy("deepseek-chat")
-    assert deepseek.status == ProviderCacheStatus.SUPPORTED
-    assert deepseek.min_cache_tokens == 64
-    assert deepseek.explicit_breakpoint_required is False
-
-    gemini = get_provider_cache_policy("gemini-1.5-pro")
-    assert gemini.status == ProviderCacheStatus.PARTIALLY_SUPPORTED
-    assert gemini.min_cache_tokens == 32768
-
-    groq = get_provider_cache_policy("groq")
-    assert groq.status == ProviderCacheStatus.NOT_SUPPORTED
-
-
-def test_cache_miss_reason_attribution() -> None:
-    """Verifies fine-grained cache miss reason attribution."""
-    anthropic_policy = get_provider_cache_policy("claude-3-5-sonnet")
-    groq_policy = get_provider_cache_policy("groq")
-
-    # 1. Provider unsupported
-    eligible, reason = evaluate_cache_eligibility(groq_policy, static_token_count=2000)
-    assert eligible is False
-    assert reason == CacheMissReason.PROVIDER_UNSUPPORTED
-
-    # 2. Below minimum size
-    eligible, reason = evaluate_cache_eligibility(
-        anthropic_policy, static_token_count=500
-    )
-    assert eligible is False
-    assert reason == CacheMissReason.BELOW_MINIMUM_SIZE
-
-    # 3. Dynamic contamination
-    eligible, reason = evaluate_cache_eligibility(
-        anthropic_policy, static_token_count=2000, has_contamination=True
-    )
-    assert eligible is False
-    assert reason == CacheMissReason.DYNAMIC_DATA_CONTAMINATION
-
-    # 4. Prefix changed
-    eligible, reason = evaluate_cache_eligibility(
-        anthropic_policy,
-        static_token_count=2000,
-        previous_prefix_hash="hash_a",
-        current_prefix_hash="hash_b",
-    )
-    assert eligible is True
-    assert reason == CacheMissReason.PREFIX_CHANGED
+# Removed provider_cache_policy module tests in J2 (defaults now live on app.providers.base).
 
 
 def test_provider_pricing_and_savings_calculation() -> None:
@@ -396,84 +330,23 @@ async def test_gemini_cached_tokens_telemetry() -> None:
 
 
 def test_provider_adapters_interface() -> None:
-    """Verifies all provider adapters implement the ProviderPromptCacheAdapter contract."""
-    anthropic_adapter = get_provider_adapter("claude-3-5-sonnet")
-    openai_adapter = get_provider_adapter("gpt-4o")
-    gemini_adapter = get_provider_adapter("gemini-1.5-pro")
-    deepseek_adapter = get_provider_adapter("deepseek-chat")
-    groq_adapter = get_provider_adapter("groq")
+    """Verifies all consolidated provider adapters expose capabilities cleanly."""
+    from app.providers.anthropic import AnthropicAdapter
+    from app.providers.gemini import GeminiAdapter
+    from app.providers.openai_compatible import (
+        DeepSeekAdapter,
+        GroqAdapter,
+        OpenAIAdapter,
+    )
 
-    # 1. Anthropic adapter verification
-    ant_req = anthropic_adapter.prepare_request(
-        static_prefix="System instructions",
-        dynamic_suffix="User question",
-        model="claude-3-5-sonnet",
-        is_eligible=True,
+    assert (
+        AnthropicAdapter().capabilities("claude-3-5-sonnet").supports_prompt_cache
+        is True
     )
-    assert ant_req["system"][0]["cache_control"] == {"type": "ephemeral"}
-    ant_usage = anthropic_adapter.parse_usage(
-        {
-            "usage": {
-                "input_tokens": 100,
-                "output_tokens": 50,
-                "cache_read_input_tokens": 800,
-                "cache_creation_input_tokens": 0,
-            }
-        }
+    assert OpenAIAdapter().capabilities("gpt-4o").supports_prompt_cache is True
+    assert GeminiAdapter().capabilities("gemini-1.5-pro").supports_prompt_cache is True
+    assert DeepSeekAdapter().capabilities("deepseek-chat").supports_prompt_cache is True
+    assert (
+        GroqAdapter().capabilities("llama-3.3-70b-versatile").supports_prompt_cache
+        is False
     )
-    assert ant_usage["cached_input_tokens"] == 800
-    assert ant_usage["uncached_input_tokens"] == 100
-
-    # 2. OpenAI adapter verification
-    oai_req = openai_adapter.prepare_request(
-        static_prefix="System instructions",
-        dynamic_suffix="User question",
-        model="gpt-4o",
-        is_eligible=True,
-    )
-    assert oai_req["messages"][0]["role"] == "system"
-    oai_usage = openai_adapter.parse_usage(
-        {
-            "usage": {
-                "prompt_tokens": 1000,
-                "completion_tokens": 40,
-                "prompt_tokens_details": {"cached_tokens": 500},
-            }
-        }
-    )
-    assert oai_usage["cached_input_tokens"] == 500
-    assert oai_usage["uncached_input_tokens"] == 500
-
-    # 3. Gemini adapter verification
-    gem_req = gemini_adapter.prepare_request(
-        static_prefix="System instructions",
-        dynamic_suffix="User question",
-        model="gemini-1.5-pro",
-        is_eligible=True,
-    )
-    assert "systemInstruction" in gem_req
-    gem_usage = gemini_adapter.parse_usage(
-        {
-            "usageMetadata": {
-                "promptTokenCount": 35000,
-                "candidatesTokenCount": 50,
-                "cachedContentTokenCount": 32000,
-            }
-        }
-    )
-    assert gem_usage["cached_input_tokens"] == 32000
-
-    # 4. DeepSeek adapter verification
-    ds_usage = deepseek_adapter.parse_usage(
-        {
-            "usage": {
-                "prompt_tokens": 200,
-                "completion_tokens": 30,
-                "prompt_tokens_details": {"cached_tokens": 150},
-            }
-        }
-    )
-    assert ds_usage["cached_input_tokens"] == 150
-
-    # 5. Groq adapter verification
-    assert groq_adapter.cache_capabilities().enabled is False

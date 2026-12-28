@@ -32,7 +32,6 @@ from app.providers.base import (
     ProviderResponse,
     get_model_capabilities,
 )
-from app.providers.deepseek import DeepSeekAdapter
 from app.providers.errors import (
     ErrorCategory,
     ProviderAuthenticationError,
@@ -48,9 +47,12 @@ from app.providers.errors import (
     sanitize_error_message,
 )
 from app.providers.gemini import GeminiAdapter
-from app.providers.groq import GroqAdapter
-from app.providers.openai import OpenAIAdapter
-from app.providers.openrouter import OpenRouterAdapter
+from app.providers.openai_compatible import (
+    DeepSeekAdapter,
+    GroqAdapter,
+    OpenAIAdapter,
+    OpenRouterAdapter,
+)
 from app.providers.registry import get_provider_registry
 from app.routing.failover import (
     FailoverConfig,

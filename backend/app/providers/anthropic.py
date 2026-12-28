@@ -22,10 +22,10 @@ if TYPE_CHECKING:
 from app.core.byok import get_byok_manager
 from app.core.config import get_settings
 from app.core.credential_redaction import protect_credential
-from app.optimizer.provider_cache_policy import CacheMissReason
 from app.optimizer.provider_pricing import calculate_provider_costs
 from app.optimizer.two_zone_compiler import get_two_zone_compiler
 from app.providers.base import (
+    CacheMissReason,
     LLMProvider,
     ModelCapabilities,
     ModelCapabilityCatalog,
@@ -289,8 +289,14 @@ class AnthropicAdapter(LLMProvider):
         headers, payload = self._prepare_payload(request, stream=True)
         headers["x-api-key"] = api_key
         url = "https://api.anthropic.com/v1/messages"
+        start_t = time.perf_counter()
 
         async def _stream_runner(c: httpx.AsyncClient) -> AsyncIterator[StreamChunk]:
+            in_tokens = 0
+            cache_read = 0
+            cache_write = 0
+            out_tokens = 0
+            saw_usage = False
             try:
                 async with c.stream("POST", url, headers=headers, json=payload) as res:
                     if res.status_code != 200:
@@ -309,7 +315,23 @@ class AnthropicAdapter(LLMProvider):
                             try:
                                 event_data = json.loads(data_str)
                                 etype = event_data.get("type")
-                                if etype == "content_block_delta":
+                                if etype == "message_start":
+                                    usage = (
+                                        event_data.get("message", {}).get("usage") or {}
+                                    )
+                                    if usage:
+                                        saw_usage = True
+                                        in_tokens = int(
+                                            usage.get("input_tokens", 0) or 0
+                                        )
+                                        cache_read = int(
+                                            usage.get("cache_read_input_tokens", 0) or 0
+                                        )
+                                        cache_write = int(
+                                            usage.get("cache_creation_input_tokens", 0)
+                                            or 0
+                                        )
+                                elif etype == "content_block_delta":
                                     delta = event_data.get("delta", {})
                                     if delta.get("type") == "text_delta":
                                         yield StreamChunk(
@@ -318,6 +340,12 @@ class AnthropicAdapter(LLMProvider):
                                             provider=self.provider_name,
                                         )
                                 elif etype == "message_delta":
+                                    usage = event_data.get("usage") or {}
+                                    if usage:
+                                        saw_usage = True
+                                        out_tokens = int(
+                                            usage.get("output_tokens", out_tokens) or 0
+                                        )
                                     stop_reason = event_data.get("delta", {}).get(
                                         "stop_reason"
                                     )
@@ -343,6 +371,36 @@ class AnthropicAdapter(LLMProvider):
                     model=payload["model"],
                     raw_error=exc,
                 ) from None
+
+            if saw_usage:
+                latency = (time.perf_counter() - start_t) * 1000.0
+                costs = calculate_provider_costs(
+                    model=payload["model"],
+                    uncached_input_tokens=in_tokens,
+                    cached_input_tokens=cache_read,
+                    cache_write_tokens=cache_write,
+                    output_tokens=out_tokens,
+                )
+                yield StreamChunk(
+                    delta_text="",
+                    model=payload["model"],
+                    provider=self.provider_name,
+                    telemetry=ProviderCacheTelemetry(
+                        is_cache_eligible=(cache_read > 0 or cache_write > 0),
+                        cache_hit=cache_read > 0,
+                        cached_tokens=cache_read,
+                        uncached_input_tokens=in_tokens,
+                        cache_write_tokens=cache_write,
+                        output_tokens=out_tokens,
+                        provider=self.provider_name,
+                        model=payload["model"],
+                        latency_ms=round(latency, 2),
+                        estimated_baseline_cost_usd=costs.baseline_cost_usd,
+                        actual_cost_usd=costs.actual_cost_usd,
+                        estimated_savings_usd=costs.savings_usd,
+                        savings_percentage=costs.savings_percentage,
+                    ),
+                )
 
         if client is not None:
             async for chunk in _stream_runner(client):

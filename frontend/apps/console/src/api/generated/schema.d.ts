@@ -251,16 +251,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Provider Keys
-         * @description List all supported providers and their configuration status with masked previews.
-         */
+        /** List Provider Keys */
         get: operations["list_provider_keys_api_v1_byok_keys_get"];
         put?: never;
-        /**
-         * Store Provider Key
-         * @description Store and encrypt a tenant-supplied LLM provider key.
-         */
+        /** Store Provider Key */
         post: operations["store_provider_key_api_v1_byok_keys_post"];
         delete?: never;
         options?: never;
@@ -277,10 +271,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Validate Candidate Key
-         * @description Validate candidate LLM provider key via minimal quota-safe probe.
-         */
+        /** Validate Candidate Key */
         post: operations["validate_candidate_key_api_v1_byok_keys_validate_post"];
         delete?: never;
         options?: never;
@@ -297,10 +288,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Validate Existing Key
-         * @description Validate an existing stored key for this tenant without burning generation quota.
-         */
+        /** Validate Existing Key */
         post: operations["validate_existing_key_api_v1_byok_keys__provider__validate_post"];
         delete?: never;
         options?: never;
@@ -317,10 +305,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Rotate Provider Key
-         * @description Rotate an existing provider key for this tenant.
-         */
+        /** Rotate Provider Key */
         post: operations["rotate_provider_key_api_v1_byok_keys__provider__rotate_post"];
         delete?: never;
         options?: never;
@@ -337,10 +322,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Revoke Provider Key
-         * @description Revoke an existing provider key, preventing runtime inference without wiping metadata.
-         */
+        /** Revoke Provider Key */
         post: operations["revoke_provider_key_api_v1_byok_keys__provider__revoke_post"];
         delete?: never;
         options?: never;
@@ -358,51 +340,8 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /**
-         * Delete Provider Key
-         * @description Revoke and delete an encrypted provider key.
-         */
+        /** Delete Provider Key */
         delete: operations["delete_provider_key_api_v1_byok_keys__provider__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/devops/audit-pr": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Audit Pull Request
-         * @description Analyze a pull request diff with zero-cost pruning, security scan, and test scaffolding.
-         */
-        post: operations["audit_pull_request_api_v1_devops_audit_pr_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/devops/changelog": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Generate Changelog
-         * @description Generate structured markdown release notes and optionally broadcast to Slack/Discord.
-         */
-        post: operations["generate_changelog_api_v1_devops_changelog_post"];
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -472,46 +411,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/billing/webhook": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Handle Payment Webhook
-         * @description Process VietQR / PayOS payment webhook with HMAC-SHA256 verification and tier provisioning.
-         */
-        post: operations["handle_payment_webhook_api_v1_billing_webhook_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/billing/subscription": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Current Subscription
-         * @description Retrieve active subscription tier, monthly token quota, and enabled features.
-         */
-        get: operations["get_current_subscription_api_v1_billing_subscription_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/analytics/dashboard": {
         parameters: {
             query?: never;
@@ -521,7 +420,7 @@ export interface paths {
         };
         /**
          * Get Analytics Dashboard
-         * @description Retrieve operational telemetry: tokens saved via caching, TTFT, PRs audited, and cost metrics.
+         * @description Retrieve real PostgreSQL-backed operational KPIs across FinOps, Agent, and RAG.
          */
         get: operations["get_analytics_dashboard_api_v1_analytics_dashboard_get"];
         put?: never;
@@ -1040,28 +939,49 @@ export interface components {
         };
         /**
          * AnalyticsDashboard
-         * @description Telemetry metrics dashboard visualizing token efficiency and performance.
+         * @description Real PostgreSQL-backed operational telemetry dashboard.
          */
         AnalyticsDashboard: {
             /** Tenant Id */
             tenant_id: string;
-            /** Tokens Processed */
+            /**
+             * Tokens Processed
+             * @default 0
+             */
             tokens_processed: number;
-            /** Tokens Saved Cache */
+            /**
+             * Tokens Saved Cache
+             * @default 0
+             */
             tokens_saved_cache: number;
-            /** Cost Savings Usd */
+            /**
+             * Cost Savings Usd
+             * @default 0
+             */
             cost_savings_usd: number;
-            /** Savings Percentage */
+            /**
+             * Savings Percentage
+             * @default 0
+             */
             savings_percentage: number;
-            /** Prs Audited */
+            /**
+             * Prs Audited
+             * @default 0
+             */
             prs_audited: number;
-            /** Avg Ttft Ms */
+            /**
+             * Avg Ttft Ms
+             * @default 0
+             */
             avg_ttft_ms: number;
             /** Model Distribution */
-            model_distribution: {
+            model_distribution?: {
                 [key: string]: number;
             };
-            /** Subscription Tier */
+            /**
+             * Subscription Tier
+             * @default standard
+             */
             subscription_tier: string;
             /**
              * Tokens Saved Provider Cache
@@ -1078,6 +998,26 @@ export interface components {
              * @default 0
              */
             provider_cache_hit_rate: number;
+            /**
+             * Total Requests
+             * @default 0
+             */
+            total_requests: number;
+            /**
+             * Total Cost Usd
+             * @default 0
+             */
+            total_cost_usd: number;
+            /**
+             * Total Agent Runs
+             * @default 0
+             */
+            total_agent_runs: number;
+            /**
+             * Total Rag Documents
+             * @default 0
+             */
+            total_rag_documents: number;
         };
         /**
          * ApprovalDecision
@@ -1160,10 +1100,7 @@ export interface components {
          * @enum {string}
          */
         ApprovalStatus: "pending" | "approved" | "rejected";
-        /**
-         * BYOKKeyResponse
-         * @description Response returning masked key information and lifecycle status.
-         */
+        /** BYOKKeyResponse */
         BYOKKeyResponse: {
             /** Tenant Id */
             tenant_id: string;
@@ -1171,36 +1108,36 @@ export interface components {
             provider: string;
             /** Masked Key */
             masked_key: string;
+            /** Key Last4 */
+            key_last4?: string | null;
             /** Status */
             status: string;
             /** Created At */
             created_at?: string | null;
             /** Updated At */
             updated_at?: string | null;
+            /** Revoked At */
+            revoked_at?: string | null;
             /** Last Validated At */
             last_validated_at?: string | null;
             /** Validation Status */
             validation_status?: string | null;
         };
-        /**
-         * BYOKListResponse
-         * @description List of configured provider keys for a tenant.
-         */
+        /** BYOKListResponse */
         BYOKListResponse: {
             /** Tenant Id */
             tenant_id: string;
             /** Keys */
             keys: components["schemas"]["BYOKProviderItem"][];
         };
-        /**
-         * BYOKProviderItem
-         * @description Provider key status item.
-         */
+        /** BYOKProviderItem */
         BYOKProviderItem: {
             /** Provider */
             provider: string;
             /** Masked Key */
             masked_key: string | null;
+            /** Key Last4 */
+            key_last4?: string | null;
             /** Configured */
             configured: boolean;
             /**
@@ -1212,70 +1149,52 @@ export interface components {
             created_at?: string | null;
             /** Updated At */
             updated_at?: string | null;
+            /** Revoked At */
+            revoked_at?: string | null;
             /** Last Validated At */
             last_validated_at?: string | null;
             /** Validation Status */
             validation_status?: string | null;
         };
-        /**
-         * BYOKRotateRequest
-         * @description Request payload to rotate an existing provider API key.
-         */
+        /** BYOKRotateRequest */
         BYOKRotateRequest: {
             /**
              * New Api Key
-             * @description New raw provider API key to encrypt
+             * Format: password
              */
             new_api_key: string;
             /**
              * Validate Key
-             * @description Whether to perform live probe validation before rotating
              * @default false
              */
             validate_key: boolean;
         };
-        /**
-         * BYOKStoreRequest
-         * @description Request payload to register or update an LLM provider API key.
-         */
+        /** BYOKStoreRequest */
         BYOKStoreRequest: {
-            /**
-             * Provider
-             * @description LLM provider: openai, gemini, anthropic, groq, deepseek, or openrouter
-             */
+            /** Provider */
             provider: string;
             /**
              * Api Key
-             * @description Raw provider API key to encrypt
+             * Format: password
              */
             api_key: string;
             /**
              * Validate Key
-             * @description Whether to perform live probe validation before storing
              * @default false
              */
             validate_key: boolean;
         };
-        /**
-         * BYOKValidateRequest
-         * @description Request payload to validate a candidate provider API key.
-         */
+        /** BYOKValidateRequest */
         BYOKValidateRequest: {
-            /**
-             * Provider
-             * @description Target LLM provider
-             */
+            /** Provider */
             provider: string;
             /**
              * Api Key
-             * @description Raw API key to validate
+             * Format: password
              */
             api_key: string;
         };
-        /**
-         * BYOKValidationResponse
-         * @description Response returning provider key validation verdict.
-         */
+        /** BYOKValidationResponse */
         BYOKValidationResponse: {
             /** Provider */
             provider: string;
@@ -1283,37 +1202,6 @@ export interface components {
             is_valid: boolean;
             /** Error */
             error?: string | null;
-        };
-        /**
-         * ChangelogRequest
-         * @description Request payload to synthesize release notes from PR titles and commits.
-         */
-        ChangelogRequest: {
-            /**
-             * Pr Titles
-             * @description List of merged PR titles
-             */
-            pr_titles?: string[];
-            /**
-             * Commits
-             * @description List of commit messages
-             */
-            commits?: string[] | null;
-            /**
-             * Webhook Url
-             * @description Optional Slack/Discord webhook to broadcast to
-             */
-            webhook_url?: string | null;
-        };
-        /**
-         * ChangelogResponse
-         * @description Generated release notes and broadcast status.
-         */
-        ChangelogResponse: {
-            /** Changelog Markdown */
-            changelog_markdown: string;
-            /** Broadcast Sent */
-            broadcast_sent: boolean;
         };
         /**
          * ChatMessage
@@ -2101,92 +1989,6 @@ export interface components {
             data: components["schemas"]["ModelItem"][];
         };
         /**
-         * PRAuditRequest
-         * @description Request payload to audit a Pull Request diff.
-         */
-        PRAuditRequest: {
-            /**
-             * Repo
-             * @description Repository full name, e.g. organization/repo
-             */
-            repo: string;
-            /**
-             * Pr Number
-             * @description Pull request number
-             */
-            pr_number: number;
-            /**
-             * Title
-             * @description Pull request title
-             */
-            title: string;
-            /**
-             * Raw Diff
-             * @description Raw git unified diff content
-             */
-            raw_diff: string;
-        };
-        /**
-         * PRAuditResult
-         * @description Result of automated PR code audit.
-         */
-        PRAuditResult: {
-            /** Repo */
-            repo: string;
-            /** Pr Number */
-            pr_number: number;
-            /** Title */
-            title: string;
-            /** Verdict */
-            verdict: string;
-            /** Summary */
-            summary: string;
-            /** Security Findings */
-            security_findings: components["schemas"]["SecurityFinding"][];
-            /** Test Coverage Advisory */
-            test_coverage_advisory: string;
-            /** Suggested Tests */
-            suggested_tests: components["schemas"]["SuggestedTestScaffold"][];
-            /** Original Diff Bytes */
-            original_diff_bytes: number;
-            /** Pruned Diff Bytes */
-            pruned_diff_bytes: number;
-            /** Tokens Saved Estimate */
-            tokens_saved_estimate: number;
-            /** Reduction Percentage */
-            reduction_percentage: number;
-        };
-        /**
-         * PayOSWebhookRequest
-         * @description Payload sent by PayOS / VietQR webhook.
-         */
-        PayOSWebhookRequest: {
-            /**
-             * Code
-             * @description Result code (00 = success)
-             * @default 00
-             */
-            code: string;
-            /**
-             * Desc
-             * @description Result message
-             * @default success
-             */
-            desc: string;
-            /**
-             * Data
-             * @description Transaction details (orderCode, amount, description)
-             */
-            data: {
-                [key: string]: unknown;
-            };
-            /**
-             * Signature
-             * @description HMAC-SHA256 signature for data integrity
-             */
-            signature: string;
-        };
-        /**
          * QuotaStatus
          * @description Current tenant quota consumption and status.
          */
@@ -2579,20 +2381,6 @@ export interface components {
             total_savings_usd: number;
         };
         /**
-         * SecurityFinding
-         * @description Identified security risk in PR diff.
-         */
-        SecurityFinding: {
-            /** Rule Id */
-            rule_id: string;
-            /** Severity */
-            severity: string;
-            /** Message */
-            message: string;
-            /** Line Snippet */
-            line_snippet: string;
-        };
-        /**
          * StepExecutionRecord
          * @description Observable record of an individual step executed in an agent run.
          */
@@ -2629,38 +2417,6 @@ export interface components {
             execution_time_ms: number;
             /** Timestamp */
             timestamp?: number;
-        };
-        /**
-         * SubscriptionInfo
-         * @description Active subscription status for a tenant.
-         */
-        SubscriptionInfo: {
-            /** Tenant Id */
-            tenant_id: string;
-            /** Tier */
-            tier: string;
-            /** Plan Name */
-            plan_name: string;
-            /** Monthly Quota */
-            monthly_quota: number;
-            /** Features */
-            features: string[];
-            /** Is Active */
-            is_active: boolean;
-            /** Expires At */
-            expires_at: number | null;
-        };
-        /**
-         * SuggestedTestScaffold
-         * @description Automated test scaffold recommendation.
-         */
-        SuggestedTestScaffold: {
-            /** Target File */
-            target_file: string;
-            /** Test Framework */
-            test_framework: string;
-            /** Code Template */
-            code_template: string;
         };
         /**
          * TaskState
@@ -3379,75 +3135,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    audit_pull_request_api_v1_devops_audit_pr_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PRAuditRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PRAuditResult"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    generate_changelog_api_v1_devops_changelog_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ChangelogRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ChangelogResponse"];
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -3564,63 +3252,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    handle_payment_webhook_api_v1_billing_webhook_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-webhook-signature"?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PayOSWebhookRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_current_subscription_api_v1_billing_subscription_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SubscriptionInfo"];
                 };
             };
         };

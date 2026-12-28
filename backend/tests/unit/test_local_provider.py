@@ -18,7 +18,7 @@ import pytest
 
 from app.providers.base import ProviderRequest
 from app.providers.errors import ProviderTimeoutError, ProviderUnavailableError
-from app.providers.local import LocalModelAdapter
+from app.providers.openai_compatible import LocalModelAdapter
 from app.providers.registry import get_provider_registry
 
 
@@ -79,6 +79,7 @@ async def test_local_model_complete_execution(local_adapter: LocalModelAdapter) 
     """Verify complete parses response and computes non-zero operational cost."""
     mock_client = AsyncMock()
     mock_response = MagicMock()
+    mock_response.status_code = 200
     mock_response.is_error = False
     mock_response.json.return_value = {
         "choices": [

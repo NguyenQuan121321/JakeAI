@@ -97,9 +97,11 @@ class BYOKKeyResponse(BaseModel):
     tenant_id: str
     provider: str
     masked_key: str
+    key_last4: str | None = None
     status: str
     created_at: str | None = None
     updated_at: str | None = None
+    revoked_at: str | None = None
     last_validated_at: str | None = None
     validation_status: str | None = None
 
@@ -107,10 +109,12 @@ class BYOKKeyResponse(BaseModel):
 class BYOKProviderItem(BaseModel):
     provider: str
     masked_key: str | None
+    key_last4: str | None = None
     configured: bool
     status: str = "active"
     created_at: str | None = None
     updated_at: str | None = None
+    revoked_at: str | None = None
     last_validated_at: str | None = None
     validation_status: str | None = None
 

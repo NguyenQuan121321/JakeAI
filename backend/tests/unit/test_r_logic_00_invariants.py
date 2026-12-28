@@ -1014,7 +1014,6 @@ def _stub_upstream(monkeypatch, served_model: str, uncached: int, output: int):
         return None
 
     monkeypatch.setattr(gateway_mod, "call_upstream_llm_detailed", fake_detailed)
-    monkeypatch.setattr(gateway_mod, "call_upstream_llm", fake_legacy)
 
 
 def _gateway_request():
@@ -1087,14 +1086,22 @@ async def test_inv_c2_gateway_cache_hit_settles_zero_quota(
 
     _stub_upstream(monkeypatch, served_model="gpt-4o", uncached=120, output=30)
     proxy = GatewayInferenceProxy(quota_manager=QuotaManager())
+    orig_enabled = proxy.cache_mgr._explicit_enabled
+    proxy.cache_mgr._explicit_enabled = True
+    try:
+        first = await proxy.chat_completions(
+            tenant_id=tenant, request=_gateway_request()
+        )
+        assert first.cached is False
+        used_after_miss = await budget.get_tokens_used(tenant)
 
-    first = await proxy.chat_completions(tenant_id=tenant, request=_gateway_request())
-    assert first.cached is False
-    used_after_miss = await budget.get_tokens_used(tenant)
-
-    second = await proxy.chat_completions(tenant_id=tenant, request=_gateway_request())
-    assert second.cached is True
-    used_after_hit = await budget.get_tokens_used(tenant)
+        second = await proxy.chat_completions(
+            tenant_id=tenant, request=_gateway_request()
+        )
+        assert second.cached is True
+        used_after_hit = await budget.get_tokens_used(tenant)
+    finally:
+        proxy.cache_mgr._explicit_enabled = orig_enabled
 
     assert used_after_hit == used_after_miss, "Cache hit must settle zero quota tokens"
 
@@ -1165,7 +1172,7 @@ async def test_inv_d1_semantic_hit_requires_same_conversation_history() -> None:
     never compares history, so a different conversation can receive the cached
     answer.
     """
-    cache = SemanticCacheManager(similarity_threshold=0.01)
+    cache = SemanticCacheManager(enabled=True)
     tenant = f"tenant-cache-{uuid.uuid4().hex[:8]}"
     await cache.invalidate(tenant)
 
@@ -1216,7 +1223,7 @@ async def test_inv_d1_semantic_hit_requires_same_conversation_history() -> None:
 @pytest.mark.asyncio
 async def test_inv_d2_exact_cache_identity_boundaries() -> None:
     """Exact tier must isolate on tenant, model and message history."""
-    cache = SemanticCacheManager(similarity_threshold=0.01)
+    cache = SemanticCacheManager(enabled=True)
     tenant_a = f"tenant-cache-{uuid.uuid4().hex[:8]}"
     tenant_b = f"tenant-cache-{uuid.uuid4().hex[:8]}"
     await cache.invalidate()
@@ -1258,7 +1265,7 @@ async def test_inv_d2_exact_cache_identity_boundaries() -> None:
 @pytest.mark.asyncio
 async def test_inv_d3_concurrent_cache_writes_stay_tenant_isolated() -> None:
     """Concurrent set/get across tenants must never cross-contaminate."""
-    cache = SemanticCacheManager(similarity_threshold=0.01)
+    cache = SemanticCacheManager(enabled=True)
     tenants = [f"tenant-conc-{i}-{uuid.uuid4().hex[:6]}" for i in range(12)]
     await cache.invalidate()
 
@@ -1569,7 +1576,7 @@ async def test_inv_h1_ledger_records_actually_served_model(
 
     from app.finops.service import get_finops_service
 
-    records = get_finops_service().get_transactions(tenant_id=tenant, limit=10)
+    records = await get_finops_service().get_transactions(tenant_id=tenant, limit=10)
     inference_records = [r for r in records if not r.is_cache_hit]
     assert inference_records, "Upstream inference must produce a ledger record"
     record = inference_records[0]

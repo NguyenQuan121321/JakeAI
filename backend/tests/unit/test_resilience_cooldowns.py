@@ -7,8 +7,6 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.finops.budget import FinOpsBudgetManager
-from app.optimizer import semantic_cache as sc_mod
-from app.optimizer.semantic_cache import SemanticCacheManager
 from app.rag.embedding import TestOnlyFakeEmbeddingProvider
 from app.rag.vector_store import QdrantVectorStore
 
@@ -66,36 +64,7 @@ async def test_qdrant_vector_store_passes_api_key_and_recovers_after_cooldown(
         get_settings.cache_clear()
 
 
-async def test_semantic_cache_passes_qdrant_api_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured_kwargs: list[dict[str, Any]] = []
-
-    def fake_client_factory(**kwargs: Any) -> Any:
-        captured_kwargs.append(kwargs)
-        client = AsyncMock()
-        client.collection_exists.return_value = True
-        client.get_collection.return_value = MagicMock(
-            config=MagicMock(params=MagicMock(vectors=MagicMock(size=384)))
-        )
-        return client
-
-    monkeypatch.setenv("QDRANT_API_KEY", "qdrant-cache-key")
-    monkeypatch.setattr(sc_mod, "_qdrant_global_available", True)
-    monkeypatch.setattr(sc_mod, "_qdrant_global_retry_after", 0.0)
-    from app.core.config import get_settings
-
-    get_settings.cache_clear()
-    try:
-        mgr = SemanticCacheManager(
-            embedding_provider=TestOnlyFakeEmbeddingProvider(dimension=384)
-        )
-        with patch("qdrant_client.AsyncQdrantClient", side_effect=fake_client_factory):
-            client = await mgr._get_qdrant()
-            assert client is not None
-            assert captured_kwargs[0]["api_key"] == "qdrant-cache-key"
-    finally:
-        get_settings.cache_clear()
+# Tier-2 Qdrant semantic cache was removed in J2; RAG Qdrant cooldown test above remains.
 
 
 async def test_finops_budget_manager_recovers_redis_after_cooldown(

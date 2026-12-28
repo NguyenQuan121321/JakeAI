@@ -97,10 +97,9 @@ const FRONTEND_JAKEAI_CONTRACT = [
   { method: "POST", path: "/api/v1/rag/ingest", service: "rag.service.ts" },
   { method: "GET", path: "/api/v1/rag/tasks/{task_id}", service: "rag.service.ts" },
 
-  // Analytics & Billing
+  // Analytics
   { method: "GET", path: "/api/v1/analytics/dashboard", service: "analytics.service.ts" },
   { method: "GET", path: "/api/v1/analytics/metrics", service: "analytics.service.ts" },
-  { method: "GET", path: "/api/v1/billing/subscription", service: "analytics.service.ts" },
 ];
 
 let driftCount = 0;

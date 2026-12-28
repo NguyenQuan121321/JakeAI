@@ -103,12 +103,12 @@ def test_deliberately_pytest_only_endpoint_passes():
     from check_bruno_reconciliation import check_reconciliation, classify_operation
 
     # Designate an endpoint as PYTEST_ONLY
-    custom_registry = {("POST", "/api/v1/billing/webhook")}
+    custom_registry = {("GET", "/api/v1/analytics/dashboard")}
 
     # With the endpoint registered as PYTEST_ONLY, verify classification
     classification = classify_operation(
-        "POST",
-        "/api/v1/billing/webhook",
+        "GET",
+        "/api/v1/analytics/dashboard",
         pytest_registry=custom_registry,
     )
     assert classification["exposure"] == "PYTEST_ONLY"
@@ -121,7 +121,7 @@ def test_deliberately_pytest_only_endpoint_passes():
         pytest_registry=custom_registry,
     )
     assert is_pass
-    assert "POST /api/v1/billing/webhook" in summary["pytest_only_operations"]
+    assert "GET /api/v1/analytics/dashboard" in summary["pytest_only_operations"]
 
 
 def test_obsolete_bruno_request_fails():

@@ -184,7 +184,6 @@ class TestGatewayChatCompletionsCanonicalResolution:
     ) -> None:
         cache_stub = ProviderCapturingCache()
         proxy = _make_proxy(cache_stub)
-        byok_stub = RecordingByokManager()
 
         # A genuine (non-fallback) upstream response is required for the cache
         # population path: R-LOGIC-04 stops outage fallbacks from being cached.
@@ -197,16 +196,9 @@ class TestGatewayChatCompletionsCanonicalResolution:
             telemetry=ProviderCacheTelemetry(provider=expected_provider, model=model),
         )
 
-        with (
-            patch("app.services.ai_gateway.get_byok_manager", return_value=byok_stub),
-            patch(
-                "app.services.ai_gateway.call_upstream_llm_detailed",
-                new=AsyncMock(return_value=upstream),
-            ),
-            patch(
-                "app.services.ai_gateway.call_upstream_llm",
-                new=AsyncMock(return_value=None),
-            ),
+        with patch(
+            "app.services.ai_gateway.call_upstream_llm_detailed",
+            new=AsyncMock(return_value=upstream),
         ):
             response = await proxy.chat_completions(
                 tenant_id=TENANT, request=_make_request(model)
@@ -226,24 +218,22 @@ class TestGatewayChatCompletionsCanonicalResolution:
     async def test_byok_injection_targets_authoritative_provider(
         self, model: str, expected_provider: str
     ) -> None:
+        from app.providers.errors import ProviderUnavailableError
+
         cache_stub = ProviderCapturingCache()
         proxy = _make_proxy(cache_stub)
-        byok_stub = RecordingByokManager()
 
         with (
-            patch("app.services.ai_gateway.get_byok_manager", return_value=byok_stub),
             patch(
                 "app.services.ai_gateway.call_upstream_llm_detailed",
                 new=AsyncMock(return_value=None),
             ),
-            patch(
-                "app.services.ai_gateway.call_upstream_llm",
-                new=AsyncMock(return_value=None),
-            ),
+            pytest.raises(ProviderUnavailableError),
         ):
             await proxy.chat_completions(tenant_id=TENANT, request=_make_request(model))
 
-        assert byok_stub.lookups[-1] == (TENANT, expected_provider)
+        # Gateway delegates BYOK lookup to llm_provider using the authoritative provider.
+        assert cache_stub.get_calls[-1]["provider"] == expected_provider
 
     @pytest.mark.parametrize(
         ("model", "expected_provider"),
@@ -254,22 +244,17 @@ class TestGatewayChatCompletionsCanonicalResolution:
         self, model: str, expected_provider: str
     ) -> None:
         """Gateway-resolved provider must equal the authoritative resolver output."""
+        from app.providers.errors import ProviderUnavailableError
+
         cache_stub = ProviderCapturingCache()
         proxy = _make_proxy(cache_stub)
 
         with (
             patch(
-                "app.services.ai_gateway.get_byok_manager",
-                return_value=RecordingByokManager(),
-            ),
-            patch(
                 "app.services.ai_gateway.call_upstream_llm_detailed",
                 new=AsyncMock(return_value=None),
             ),
-            patch(
-                "app.services.ai_gateway.call_upstream_llm",
-                new=AsyncMock(return_value=None),
-            ),
+            pytest.raises(ProviderUnavailableError),
         ):
             await proxy.chat_completions(tenant_id=TENANT, request=_make_request(model))
 
@@ -297,11 +282,19 @@ class TestGatewayStreamCanonicalResolution:
         cache_stub = ProviderCapturingCache()
         proxy = _make_proxy(cache_stub)
 
-        # A genuine (non-fallback) upstream response is required for the cache
-        # population path: R-LOGIC-04 stops outage fallbacks from being cached.
+        from app.providers.base import StreamChunk
+
+        async def fake_stream(*_args, **_kwargs):
+            yield StreamChunk(
+                delta_text="authoritative provider response",
+                model=model,
+                provider=expected_provider,
+                finish_reason="stop",
+            )
+
         with patch(
-            "app.core.llm_provider.call_upstream_llm",
-            new=AsyncMock(return_value="authoritative provider response"),
+            "app.services.ai_gateway.call_upstream_llm_stream_chunks",
+            side_effect=fake_stream,
         ):
             chunks = [
                 chunk
@@ -323,12 +316,25 @@ class TestGatewayStreamCanonicalResolution:
         self, model: str, expected_provider: str
     ) -> None:
         """Stream-resolved provider must equal the authoritative resolver output."""
+        from app.providers.base import StreamChunk
+        from app.providers.errors import ProviderUnavailableError
+
         cache_stub = ProviderCapturingCache()
         proxy = _make_proxy(cache_stub)
 
-        with patch(
-            "app.core.llm_provider.call_upstream_llm",
-            new=AsyncMock(return_value=None),
+        async def empty_stream(*_args, **_kwargs):
+            if False:
+                yield StreamChunk(
+                    delta_text="", model=model, provider=expected_provider
+                )
+            return
+
+        with (
+            patch(
+                "app.services.ai_gateway.call_upstream_llm_stream_chunks",
+                side_effect=empty_stream,
+            ),
+            pytest.raises(ProviderUnavailableError),
         ):
             async for _ in proxy.chat_completions_stream(
                 tenant_id=TENANT, request=_make_request(model, stream=True)

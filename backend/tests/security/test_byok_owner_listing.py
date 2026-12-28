@@ -1,7 +1,6 @@
 """Independent credential owners retain metadata access without foreign disclosure."""
 
 import base64
-import os
 import secrets
 import uuid
 
@@ -10,13 +9,14 @@ import pytest
 
 from app.core import byok
 from app.core.byok import BYOKManager
-from app.core.byok_storage import MemoryStore, RedisStore
+from app.core.byok_storage import MemoryStore, SQLBYOKStore
 from app.core.config import get_settings
+from app.db.session import close_db_engine
 from app.main import create_application
 from tests.fixtures.auth import create_test_jwt
 
 
-@pytest.fixture(params=["memory", "redis"])
+@pytest.fixture(params=["memory", "sql"])
 async def vault(request, monkeypatch):
     monkeypatch.setenv("JWT_SECRET_KEY", secrets.token_hex(32))
     monkeypatch.setenv(
@@ -24,13 +24,9 @@ async def vault(request, monkeypatch):
     )
     monkeypatch.setenv("BYOK_MASTER_KEY_ID", "owner-listing")
     get_settings.cache_clear()
-    if request.param == "redis":
-        url = os.getenv("J03_REDIS_URL")
-        if not url:
-            pytest.skip(
-                "BLOCKED: isolated J03_REDIS_URL required for actual Redis owner listing"
-            )
-        store = RedisStore(url)
+    if request.param == "sql":
+        await close_db_engine()
+        store = SQLBYOKStore()
         await store.check()
     else:
         store = MemoryStore()
@@ -42,8 +38,8 @@ async def vault(request, monkeypatch):
     finally:
         for provider in ["openai", "gemini"]:
             await manager.delete_key(tenant, provider)
-        if isinstance(store, RedisStore):
-            await store.client.aclose()
+        if isinstance(store, SQLBYOKStore):
+            await close_db_engine()
         get_settings.cache_clear()
 
 

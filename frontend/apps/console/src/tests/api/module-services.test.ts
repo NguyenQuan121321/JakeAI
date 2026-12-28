@@ -160,9 +160,6 @@ describe("Typed Module Services Contract Verification", () => {
 
     const metrics = await analyticsService.getMetrics();
     expect(metrics.uptime_seconds).toBe(86400);
-
-    const sub = await analyticsService.getSubscription();
-    expect(sub.plan_name).toBe("Enterprise Dedicated");
   });
 
   it("providersService aggregates model discovery and BYOK state", async () => {

@@ -9,16 +9,45 @@ Establishes:
 from __future__ import annotations
 
 import json
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.optimizer.provider_cache_policy import (
-    CacheMissReason,
-    get_provider_cache_policy,
-)
 from app.optimizer.provider_pricing import get_model_pricing
 from app.optimizer.two_zone_compiler import CompiledPrompt  # noqa: TC001
+
+
+class CacheMissReason(StrEnum):
+    """Fine-grained attribution for upstream provider prompt cache misses."""
+
+    NONE = "none"
+    PREFIX_TOO_SHORT = "prefix_too_short"
+    BELOW_MINIMUM_SIZE = "below_minimum_size"
+    PREFIX_CHANGED = "prefix_changed"
+    PROVIDER_UNSUPPORTED = "provider_unsupported"
+    MODEL_UNSUPPORTED = "model_unsupported"
+    CACHE_EXPIRED = "cache_expired"
+    TTL_EXPIRED = "ttl_expired"
+    INVALID_REQUEST = "invalid_request"
+    EXPLICIT_CACHE_REQUIRED = "explicit_cache_required"
+    PROVIDER_REPORTED_MISS = "provider_reported_miss"
+    DYNAMIC_DATA_CONTAMINATION = "dynamic_data_contamination"
+    TOOL_SCHEMA_CHANGED = "tool_schema_changed"
+    MODEL_CHANGED = "model_changed"
+    COLD_START = "cold_start"
+    UNKNOWN = "unknown"
+
+
+_PROVIDER_CACHE_DEFAULTS: dict[str, tuple[bool, int]] = {
+    "anthropic": (True, 1024),
+    "openai": (True, 1024),
+    "deepseek": (True, 64),
+    "gemini": (True, 32768),
+    "groq": (False, 0),
+    "openrouter": (False, 0),
+    "local": (False, 0),
+}
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -740,10 +769,10 @@ class ModelCapabilityCatalog:
                     continue
                 return cap
 
-        # Fallback to pricing catalog & cache policy synthesis
+        # Fallback to pricing catalog & provider cache defaults
         pricing = get_model_pricing(model)
-        policy = get_provider_cache_policy(model)
         prov = provider or pricing.provider
+        supports_cache, min_tokens = _PROVIDER_CACHE_DEFAULTS.get(prov, (False, 1024))
 
         return ModelCapabilities(
             provider=prov,
@@ -752,7 +781,7 @@ class ModelCapabilityCatalog:
             supports_streaming=True,
             supports_tools=True,
             supports_json=True,
-            supports_prompt_cache=policy.enabled,
+            supports_prompt_cache=supports_cache,
             supports_embeddings=False,
             supports_reasoning="o1" in m_lower
             or "o3" in m_lower
@@ -761,7 +790,7 @@ class ModelCapabilityCatalog:
             output_pricing=pricing.output_per_million,
             cache_pricing=pricing.cache_read_per_million,
             cache_write_pricing=pricing.cache_write_per_million,
-            min_cache_tokens=policy.min_cache_tokens,
+            min_cache_tokens=min_tokens,
         )
 
     @classmethod

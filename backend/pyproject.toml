@@ -30,12 +30,16 @@ dependencies = [
     "cryptography>=44.0.0",
     "redis[hiredis]>=5.2.1",
     "qdrant-client>=1.12.1",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
     "httpx>=0.28.1",
     "tiktoken>=0.8.0",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "aiosqlite>=0.20",
     "pytest>=8.3.4",
     "pytest-asyncio>=0.25.0",
     "pytest-cov>=6.0.0",

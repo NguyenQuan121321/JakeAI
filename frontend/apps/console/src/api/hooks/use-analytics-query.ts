@@ -24,11 +24,3 @@ export function useAnalyticsMetricsQuery() {
     gcTime: CACHE_POLICIES.metrics.gcTime,
   });
 }
-
-export function useSubscriptionQuery() {
-  return useQuery({
-    queryKey: queryKeys.analytics.subscription(),
-    queryFn: () => analyticsService.getSubscription(),
-    staleTime: CACHE_POLICIES.configuration.staleTime,
-  });
-}

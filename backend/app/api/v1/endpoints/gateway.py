@@ -83,13 +83,32 @@ async def proxy_chat_completions(
 
     proxy = get_gateway_proxy()
     if request.stream:
+        stream_gen = proxy.chat_completions_stream(
+            tenant_id=context.tenant_id,
+            request=request,
+            raw_request=raw_request,
+            correlation_id=context.correlation_id,
+            user_id=context.user_id,
+        )
+        # Prime the first SSE frame before returning HTTP 200 so pre-first-token
+        # provider failures and quota denials return honest HTTP 429/502/503 JSON.
+        try:
+            first_frame = await anext(stream_gen)
+        except StopAsyncIteration:
+            first_frame = "data: [DONE]\n\n"
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(exc),
+            ) from exc
+
+        async def _chained_stream() -> Any:
+            yield first_frame
+            async for frame in stream_gen:
+                yield frame
+
         return StreamingResponse(
-            proxy.chat_completions_stream(
-                tenant_id=context.tenant_id,
-                request=request,
-                raw_request=raw_request,
-                correlation_id=context.correlation_id,
-            ),
+            _chained_stream(),
             media_type="text/event-stream",
             headers=streaming_sse_headers(context),
         )
@@ -99,10 +118,16 @@ async def proxy_chat_completions(
             tenant_id=context.tenant_id,
             request=request,
             correlation_id=context.correlation_id,
+            user_id=context.user_id,
         )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
 

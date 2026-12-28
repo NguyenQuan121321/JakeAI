@@ -6,8 +6,7 @@ Verifies zero state divergence between QuotaManager (ai_gateway) and FinOpsBudge
 import pytest
 
 from app.finops.budget import get_budget_manager
-from app.services.ai_gateway import QuotaManager, get_quota_manager
-from app.services.billing import PayOSBillingService
+from app.services.ai_gateway import QuotaManager
 
 
 @pytest.mark.asyncio
@@ -52,29 +51,7 @@ async def test_quota_manager_delegates_to_finops_budget_manager() -> None:
     assert allowed_q == allowed_b
 
 
-@pytest.mark.asyncio
-async def test_payos_billing_provisions_unified_budget() -> None:
-    """Verify PayOS billing webhook provisions both QuotaManager and FinOpsBudgetManager synchronously."""
-    tenant_id = "tenant-payos-sync"
-    billing = PayOSBillingService()
-    budget_mgr = get_budget_manager()
-    quota_mgr = get_quota_manager()
-
-    # Payload for Pro upgrade (5,000,000 quota)
-    payload = {
-        "orderCode": 888999,
-        "amount": 149_000,
-        "description": f"JAKEAI {tenant_id} pro upgrade",
-    }
-
-    result = await billing.process_payment_webhook({"data": payload})
-    assert result["status"] == "success"
-    assert result["tier"] == "pro"
-    assert result["allocated_quota"] == 5_000_000
-
-    # Verify both authorities report 5,000,000
-    assert await budget_mgr.get_token_quota(tenant_id) == 5_000_000
-    assert await quota_mgr.get_quota_limit(tenant_id) == 5_000_000
+# PayOSBillingService was removed in J2 (out of scope).
 
 
 @pytest.mark.asyncio

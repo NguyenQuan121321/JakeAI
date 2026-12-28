@@ -110,7 +110,7 @@ class FinOpsService:
             metadata=metadata or {},
         )
 
-        self.ledger.record(record)
+        await self.ledger.record(record)
         return record
 
     async def record_upstream_inference(
@@ -225,8 +225,13 @@ class FinOpsService:
             metadata=metadata or {},
         )
 
-        # 6. Persist to Ledger
-        self.ledger.record(record)
+        # 6. Persist to PostgreSQL Ledger
+        await self.ledger.record(
+            record,
+            user_id=str((metadata or {}).get("user_id") or "system"),
+            idempotency_key=request_id,
+            latency_ms=int(float((metadata or {}).get("latency_ms", 0) or 0)),
+        )
 
         # 7. Settle Budget exactly once: finalize the pre-flight reservation
         # (delta = actual - reserved) when one exists, else settle absolutely.
@@ -256,7 +261,7 @@ class FinOpsService:
         """Retrieve aggregated summary for a tenant."""
         return await self.ledger.get_summary(tenant_id, period)
 
-    def get_transactions(
+    async def get_transactions(
         self,
         tenant_id: str,
         period: str | None = None,
@@ -264,7 +269,7 @@ class FinOpsService:
         offset: int = 0,
     ) -> list[FinOpsRecord]:
         """Retrieve paginated per-request accounting records."""
-        return self.ledger.get_records(
+        return await self.ledger.get_records(
             tenant_id=tenant_id, period=period, limit=limit, offset=offset
         )
 
@@ -278,6 +283,8 @@ class FinOpsService:
         token_quota: int | None = None,
         dollar_budget_usd: float | None = None,
         warning_threshold: float | None = None,
+        *,
+        updated_by: str | None = None,
     ) -> TenantBudget:
         """Configure budget limits for tenant."""
         return await self.budget_mgr.set_budget(
@@ -285,13 +292,14 @@ class FinOpsService:
             token_quota=token_quota,
             dollar_budget_usd=dollar_budget_usd,
             warning_threshold=warning_threshold,
+            updated_by=updated_by,
         )
 
-    def get_reconciliation_report(
+    async def get_reconciliation_report(
         self, tenant_id: str, period: str | None = None
     ) -> ReconciliationReport:
         """Retrieve variance and anomaly reconciliation report."""
-        return self.ledger.get_reconciliation_report(tenant_id, period)
+        return await self.ledger.get_reconciliation_report(tenant_id, period)
 
 
 _finops_service: FinOpsService | None = None

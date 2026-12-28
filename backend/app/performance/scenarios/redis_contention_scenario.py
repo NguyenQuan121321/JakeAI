@@ -32,7 +32,6 @@ from app.performance.profiler import (
     calculate_throughput,
     compute_distribution,
 )
-from app.rag.embedding import TestOnlyFakeEmbeddingProvider
 
 logger = logging.getLogger(__name__)
 
@@ -105,12 +104,7 @@ async def run_redis_contention_scenario(
 
     budget_mgr = FinOpsBudgetManager()
     budget_mgr.redis_client = mock_redis
-    fake_emb = TestOnlyFakeEmbeddingProvider(dimension=384)
-    cache_mgr = SemanticCacheManager(
-        redis_client=mock_redis, embedding_provider=fake_emb
-    )
-    cache_mgr._qdrant_available = False
-    cache_mgr._qdrant_retry_after = time.time() + 3600
+    cache_mgr = SemanticCacheManager(redis_client=mock_redis)
     chk_mgr = CheckpointManager()
     chk_mgr.redis_client = mock_redis
 

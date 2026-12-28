@@ -9,10 +9,7 @@ import {
   ShieldCheck,
   CheckCircle,
 } from "lucide-react";
-import {
-  useAnalyticsDashboardQuery,
-  useSubscriptionQuery,
-} from "@/api/hooks/use-analytics-query";
+import { useAnalyticsDashboardQuery } from "@/api/hooks/use-analytics-query";
 import { useFinopsSummaryQuery } from "@/api/hooks/use-finops-query";
 import { useAgentMetricsQuery } from "@/api/hooks/use-agent-query";
 import { useAuth } from "@/context/auth-context";
@@ -48,10 +45,6 @@ export default function AnalyticsPage() {
     data: summary,
     isLoading: isSummaryLoading,
   } = useFinopsSummaryQuery();
-
-  const {
-    data: subscription,
-  } = useSubscriptionQuery();
 
   const {
     data: agentMetrics,
@@ -139,7 +132,7 @@ export default function AnalyticsPage() {
           <div className="flex items-center space-x-2">
             <h1 className="text-2xl font-bold tracking-tight">Platform Analytics & Telemetry</h1>
             <Badge variant="outline" className="font-mono text-xs uppercase">
-              Tier: {dashboard.subscription_tier || subscription?.tier || "Enterprise"}
+              Tier: {dashboard.subscription_tier || "Enterprise"}
             </Badge>
           </div>
           <p className="text-sm text-muted-foreground mt-1">
@@ -349,16 +342,6 @@ export default function AnalyticsPage() {
                 <span>Automated Sentry Active</span>
               </div>
             </div>
-
-            {subscription?.features && (
-              <div className="mt-4 flex flex-wrap gap-1.5">
-                {subscription.features.map((feat) => (
-                  <Badge key={feat} variant="secondary" className="text-[10px] font-mono">
-                    {feat}
-                  </Badge>
-                ))}
-              </div>
-            )}
           </CardContent>
         </Card>
       </div>

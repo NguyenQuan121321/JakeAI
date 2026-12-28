@@ -494,7 +494,7 @@ async def test_semantic_cache_context_dimension_at_service_boundary() -> None:
     prompt under rag context B (exact tier via identity, semantic tier via the
     compatibility guard).
     """
-    manager = SemanticCacheManager()
+    manager = SemanticCacheManager(enabled=True)
     prompt = "context dimension probe"
 
     await manager.set(

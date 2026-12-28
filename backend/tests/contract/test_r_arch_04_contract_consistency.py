@@ -38,11 +38,13 @@ from app.api.v1.endpoints.coding import InternalResumeSubmission
 from app.core.context import TenantContext
 from app.core.sse import streaming_sse_headers
 from app.providers.base import ProviderRequest
-from app.providers.deepseek import DeepSeekAdapter
-from app.providers.groq import GroqAdapter
-from app.providers.local import LocalModelAdapter
-from app.providers.openai import OpenAIAdapter
-from app.providers.openrouter import OpenRouterAdapter
+from app.providers.openai_compatible import (
+    DeepSeekAdapter,
+    GroqAdapter,
+    LocalModelAdapter,
+    OpenAIAdapter,
+    OpenRouterAdapter,
+)
 from app.services.resume_bridge import (
     CheckpointRecord as BridgeCheckpointRecord,
 )

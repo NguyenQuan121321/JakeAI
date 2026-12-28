@@ -4,38 +4,32 @@ import asyncio
 import base64
 import hashlib
 import json
-import os
 import secrets
 import uuid
 
 import pytest
 
 from app.core.byok import BYOKManager
-from app.core.byok_storage import BYOKError, MemoryStore, RedisStore
+from app.core.byok_storage import BYOKError, MemoryStore, SQLBYOKStore
+from app.db.session import close_db_engine
 
 
 def material():
     return base64.b64encode(secrets.token_bytes(32)).decode()
 
 
-@pytest.fixture(params=["memory", "redis"])
+@pytest.fixture(params=["memory", "sql"])
 async def store(request):
     if request.param == "memory":
         yield MemoryStore()
         return
-    url = os.getenv("J03_REDIS_URL")
-    if not url:
-        pytest.skip("BLOCKED: J03_REDIS_URL must name an isolated synthetic Redis")
-    value = RedisStore(url)
+    await close_db_engine()
+    value = SQLBYOKStore()
     await value.check()
-    before = set(await value.client.keys("byok:*"))
     try:
         yield value
     finally:
-        after = set(await value.client.keys("byok:*"))
-        for key in after - before:
-            await value.client.delete(key)
-        await value.client.aclose()
+        await close_db_engine()
 
 
 @pytest.fixture
@@ -82,11 +76,7 @@ async def test_partial_migration_retry_restart_and_restore(store, tenant, monkey
     assert sum(r["errors"].get("BYOK_STORAGE_UNAVAILABLE", 0) for r in reports) == 1
     monkeypatch.setattr(store, "cas", original_cas)
     # New manager/connection reconstructs persisted state without local key/ciphertext fallback.
-    restarted_store = (
-        RedisStore(os.environ["J03_REDIS_URL"])
-        if isinstance(store, RedisStore)
-        else store
-    )
+    restarted_store = SQLBYOKStore() if isinstance(store, SQLBYOKStore) else store
     try:
         restarted = ring(restarted_store, old, current)
         assert sum(r["migrated"] for r in await full_pass(restarted)) == 1
@@ -106,7 +96,7 @@ async def test_partial_migration_retry_restart_and_restore(store, tenant, monkey
         with pytest.raises(BYOKError, match="BYOK_RECORD_CORRUPT"):
             await wrong_restore.get_decrypted_key(tenant, "openai")
     finally:
-        if restarted_store is not store:
+        if restarted_store is not store and hasattr(restarted_store, "client"):
             await restarted_store.client.aclose()
 
 
@@ -217,7 +207,12 @@ async def test_retirement_unknown_corruption_legacy_and_key_provider_failure(
     assert sum(sum(r["errors"].values()) for r in report) >= 2
     legacy_name = f"byok:{tenant}:deepseek"
     await store.cas(legacy_name, None, "unversioned")
-    with pytest.raises(BYOKError, match="BYOK_LEGACY_RECORD"):
+    expected_legacy_err = (
+        "BYOK_RECORD_CORRUPT"
+        if isinstance(store, SQLBYOKStore)
+        else "BYOK_LEGACY_RECORD"
+    )
+    with pytest.raises(BYOKError, match=expected_legacy_err):
         await missing.get_decrypted_key(tenant, "deepseek")
 
 
@@ -248,8 +243,15 @@ async def test_outage_never_succeeds_or_uses_process_fallback(
     assert await manager.get_decrypted_key(tenant, "openai")
 
 
-async def test_real_redis_connection_fault_is_truthful(tenant):
-    store = RedisStore("redis://127.0.0.1:1/0")
+async def test_real_sql_connection_fault_is_truthful(tenant, monkeypatch):
+    from app.core.config import get_settings
+
+    await close_db_engine()
+    monkeypatch.setenv(
+        "DATABASE_URL", "postgresql+asyncpg://bad:bad@127.0.0.1:1/missing"
+    )
+    get_settings.cache_clear()
+    store = SQLBYOKStore()
     try:
         manager = BYOKManager(store=store)
         with pytest.raises(BYOKError, match="BYOK_STORAGE_UNAVAILABLE"):
@@ -259,9 +261,10 @@ async def test_real_redis_connection_fault_is_truthful(tenant):
         with pytest.raises(BYOKError, match="BYOK_STORAGE_UNAVAILABLE"):
             await store.scan("0", 100)
         with pytest.raises(BYOKError, match="BYOK_STORAGE_UNAVAILABLE"):
-            await store.cas("synthetic", None, "encrypted")
+            await store.cas(f"byok:{tenant}:openai", None, "encrypted")
     finally:
-        await store.client.aclose()
+        get_settings.cache_clear()
+        await close_db_engine()
 
 
 async def test_two_concurrent_migrators_only_commit_once(store, tenant, monkeypatch):

@@ -14,11 +14,13 @@ from app.core.llm_provider import call_upstream_llm_detailed
 from app.optimizer.two_zone_compiler import TwoZonePromptCompiler
 from app.providers.anthropic import AnthropicAdapter
 from app.providers.base import ProviderRequest
-from app.providers.deepseek import DeepSeekAdapter
 from app.providers.gemini import GeminiAdapter
-from app.providers.groq import GroqAdapter
-from app.providers.openai import OpenAIAdapter
-from app.providers.openrouter import OpenRouterAdapter
+from app.providers.openai_compatible import (
+    DeepSeekAdapter,
+    GroqAdapter,
+    OpenAIAdapter,
+    OpenRouterAdapter,
+)
 
 _FORBIDDEN_KEYS = {
     "prompt_cache_enabled",

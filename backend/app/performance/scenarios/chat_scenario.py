@@ -85,19 +85,6 @@ async def run_concurrent_chat_scenario(
             await asyncio.sleep(simulated_provider_delay_ms / 1000.0)
         return _create_mock_chat_response()
 
-    from app.rag.embedding import TestOnlyFakeEmbeddingProvider
-    from app.services.ai_gateway import get_gateway_proxy
-
-    proxy = get_gateway_proxy()
-    orig_emb = proxy.cache_mgr._embedding_provider
-    orig_qdrant_avail = proxy.cache_mgr._qdrant_available
-    orig_retry = proxy.cache_mgr._qdrant_retry_after
-
-    proxy.cache_mgr._embedding_provider = TestOnlyFakeEmbeddingProvider(dimension=384)
-    if proxy.cache_mgr.qdrant_client is None:
-        proxy.cache_mgr._qdrant_available = False
-        proxy.cache_mgr._qdrant_retry_after = time.time() + 3600
-
     try:
         async with AsyncClient(
             transport=transport, base_url="http://testserver"
@@ -172,9 +159,7 @@ async def run_concurrent_chat_scenario(
                     tasks = [_worker(i) for i in range(total_requests)]
                     await asyncio.gather(*tasks)
     finally:
-        proxy.cache_mgr._embedding_provider = orig_emb
-        proxy.cache_mgr._qdrant_available = orig_qdrant_avail
-        proxy.cache_mgr._qdrant_retry_after = orig_retry
+        pass
 
     dur = profiler.duration_seconds
     lat_dist = compute_distribution(latencies)

@@ -12,6 +12,7 @@ Verifies end-to-end multi-step critical workflows across the actual FastAPI ASGI
 """
 
 import uuid
+from typing import Any
 
 import pytest
 from httpx import AsyncClient
@@ -304,7 +305,7 @@ async def test_workflow_3_byok_cryptographic_keystore_lifecycle(
 
 @pytest.mark.asyncio
 async def test_workflow_4_gateway_inference_and_finops_accounting(
-    async_client: AsyncClient,
+    async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify Gateway inference (sync + SSE) -> Quota monitoring -> FinOps budget and summary."""
     tenant_id = f"tenant-gw-{uuid.uuid4().hex[:6]}"
@@ -323,6 +324,50 @@ async def test_workflow_4_gateway_inference_and_finops_accounting(
     quota_data = r_quota.json()
     assert quota_data["tenant_id"] == tenant_id
     assert "quota_limit" in quota_data
+
+    from unittest.mock import AsyncMock
+
+    from app.providers.base import (
+        ProviderCacheTelemetry,
+        StreamChunk,
+        UpstreamLLMResponse,
+    )
+
+    async def genuine_upstream(*args: Any, **kwargs: Any) -> UpstreamLLMResponse:
+        return UpstreamLLMResponse(
+            text="Quantum computing uses qubits to process complex computations.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=12,
+                output_tokens=10,
+            ),
+        )
+
+    async def genuine_stream(*args: Any, **kwargs: Any):
+        yield StreamChunk(
+            delta_text="Streamed chunk.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=8,
+                output_tokens=4,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.services.ai_gateway.call_upstream_llm_detailed",
+        AsyncMock(side_effect=genuine_upstream),
+    )
+    monkeypatch.setattr(
+        "app.services.ai_gateway.call_upstream_llm_stream_chunks",
+        genuine_stream,
+    )
 
     # Step 3: Synchronous Chat Completion via POST /api/v1/gateway/chat/completions
     r_chat = await async_client.post(

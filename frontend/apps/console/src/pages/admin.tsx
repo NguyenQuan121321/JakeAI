@@ -23,7 +23,6 @@ import {
   useAdminAuditLogsQuery,
   useAdminSessionsQuery,
 } from "@/api/hooks/use-admin-query";
-import { useSubscriptionQuery } from "@/api/hooks/use-analytics-query";
 import { useAuth } from "@/context/auth-context";
 import { adminService } from "@/api/services/admin.service";
 import { Button } from "@/components/ui/button";
@@ -129,8 +128,6 @@ export default function AdminPage() {
     data: sessions = [],
     isLoading: isSessionsLoading,
   } = useAdminSessionsQuery(canAccessAdmin);
-
-  const { data: subscription } = useSubscriptionQuery();
 
   // Mutations
   const lockMutation = useLockUserMutation();
@@ -562,7 +559,7 @@ export default function AdminPage() {
                 <div className="p-3.5 rounded-lg border bg-muted/30 space-y-1">
                   <span className="text-xs text-muted-foreground block">Subscription Tier</span>
                   <span className="font-mono text-sm font-bold text-primary uppercase">
-                    {subscription?.tier || activeWorkspace?.plan || "Enterprise"}
+                    {activeWorkspace?.plan || "Enterprise"}
                   </span>
                 </div>
               </div>

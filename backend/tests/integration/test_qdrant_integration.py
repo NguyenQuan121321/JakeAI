@@ -24,7 +24,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.core.config import get_settings
-from app.optimizer.semantic_cache import SemanticCacheManager
 from app.rag.bm25 import BM25Retriever
 from app.rag.embedding import TestOnlyFakeEmbeddingProvider
 from app.rag.models import DocumentChunk
@@ -115,48 +114,7 @@ class TestQdrantIntegrationAuthorities:
             assert doc.tenant_id == tenant_b
             assert doc.tenant_id != tenant_a
 
-    async def test_semantic_cache_qdrant_vector_matching(
-        self,
-        fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
-    ) -> None:
-        """Authority 2: SemanticCacheManager vector semantic caching in Qdrant."""
-        col_name = f"test_col_sc_{uuid.uuid4().hex[:8]}"
-        cache = SemanticCacheManager(
-            collection_name=col_name,
-            similarity_threshold=0.85,
-            default_ttl=120,
-            embedding_provider=fake_embedding_provider,
-        )
-        tenant_id = f"tenant-sc-{uuid.uuid4().hex[:8]}"
-        base_prompt = "What is the net profit of our enterprise for fiscal year 2025?"
-        similar_prompt = (
-            "What is the net profit of our enterprise for fiscal year 2025?"
-        )
-        response_text = "Net profit for fiscal year 2025 was $42.5 million."
-
-        # Cache miss initially
-        hit = await cache.get(prompt=base_prompt, tenant_id=tenant_id)
-        assert hit is None
-
-        # Cache set
-        await cache.set(
-            prompt=base_prompt,
-            tenant_id=tenant_id,
-            response=response_text,
-            tokens_avoided=150,
-        )
-
-        # Similar prompt hit
-        hit2 = await cache.get(prompt=similar_prompt, tenant_id=tenant_id)
-        assert hit2 is not None
-        assert hit2.response == response_text
-        assert hit2.tenant_id == tenant_id
-
-        # Cross-tenant query on the exact same prompt must miss (isolation)
-        foreign_hit = await cache.get(
-            prompt=similar_prompt, tenant_id="foreign-tenant-id"
-        )
-        assert foreign_hit is None
+    # Tier-2 Qdrant semantic cache was removed in J2; RAG Qdrant tests remain below.
 
     async def test_hybrid_retriever_dense_sparse_fusion(
         self,

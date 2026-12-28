@@ -19,6 +19,7 @@ os.environ.setdefault(
 )
 os.environ.setdefault("BYOK_MASTER_KEY_ID", "test-current")
 os.environ.setdefault("BYOK_STORAGE_BACKEND", "memory")
+os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 from tests.fixtures.auth import create_test_jwt, generate_agent_jwt
 from tests.fixtures.client import async_client

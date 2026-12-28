@@ -191,7 +191,7 @@ async def test_e2e_workflow_01_auth_to_chat_lifecycle(
 
     # 4. Telemetry & Accounting Assertions
     ledger = get_finops_ledger()
-    records = ledger.get_records(tenant_id)
+    records = await ledger.get_records(tenant_id)
     assert len(records) >= 1
     latest_record = records[-1]
     assert latest_record.tenant_id == tenant_id
@@ -581,7 +581,7 @@ async def test_e2e_workflow_05_byok_provider_credential_accounting(
 
     # Step 4: Verify FinOps Accounting Attribution
     ledger = get_finops_ledger()
-    records = ledger.get_records(tenant_id)
+    records = await ledger.get_records(tenant_id)
     assert len(records) >= 1
     assert records[-1].tenant_id == tenant_id
 

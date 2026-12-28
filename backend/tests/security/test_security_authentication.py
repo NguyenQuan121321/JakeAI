@@ -447,28 +447,7 @@ def test_auth_internal_perimeter_secret_validation() -> None:
     assert verify_internal_perimeter_secret(req_replay) is False
 
 
-# ==============================================================================
-# 10. Billing Webhook HMAC Authentication
-# ==============================================================================
-
-
-@pytest.mark.asyncio
-async def test_auth_payos_webhook_invalid_signature_rejected() -> None:
-    """PayOS webhook rejects invalid HMAC signatures with HTTP 400."""
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        resp = await client.post(
-            "/api/v1/billing/webhook",
-            json={
-                "code": "00",
-                "desc": "success",
-                "data": {"orderCode": 99999, "amount": 100000},
-                "signature": "forged_or_invalid_signature_hex",
-            },
-        )
-        assert resp.status_code == 400
-        assert "invalid" in resp.json()["detail"].lower()
+# Billing webhook endpoint was removed in J2.
 
 
 @pytest.mark.parametrize("environment", ["development", "test", "local", "production"])

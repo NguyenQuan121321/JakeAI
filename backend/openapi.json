@@ -743,100 +743,6 @@
         }
       }
     },
-    "/api/v1/devops/audit-pr": {
-      "post": {
-        "tags": [
-          "DevOps Bot"
-        ],
-        "summary": "Audit Pull Request",
-        "description": "Analyze a pull request diff with zero-cost pruning, security scan, and test scaffolding.",
-        "operationId": "audit_pull_request_api_v1_devops_audit_pr_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PRAuditRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PRAuditResult"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "FinnApiGoAuth": []
-          }
-        ]
-      }
-    },
-    "/api/v1/devops/changelog": {
-      "post": {
-        "tags": [
-          "DevOps Bot"
-        ],
-        "summary": "Generate Changelog",
-        "description": "Generate structured markdown release notes and optionally broadcast to Slack/Discord.",
-        "operationId": "generate_changelog_api_v1_devops_changelog_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChangelogRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChangelogResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "FinnApiGoAuth": []
-          }
-        ]
-      }
-    },
     "/api/v1/gateway/chat/completions": {
       "post": {
         "tags": [
@@ -984,102 +890,13 @@
         ]
       }
     },
-    "/api/v1/billing/webhook": {
-      "post": {
-        "tags": [
-          "Billing"
-        ],
-        "summary": "Handle Payment Webhook",
-        "description": "Process VietQR / PayOS payment webhook with HMAC-SHA256 verification and tier provisioning.",
-        "operationId": "handle_payment_webhook_api_v1_billing_webhook_post",
-        "parameters": [
-          {
-            "name": "x-webhook-signature",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Webhook-Signature"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PayOSWebhookRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Handle Payment Webhook Api V1 Billing Webhook Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/billing/subscription": {
-      "get": {
-        "tags": [
-          "Billing"
-        ],
-        "summary": "Get Current Subscription",
-        "description": "Retrieve active subscription tier, monthly token quota, and enabled features.",
-        "operationId": "get_current_subscription_api_v1_billing_subscription_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SubscriptionInfo"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "FinnApiGoAuth": []
-          }
-        ]
-      }
-    },
     "/api/v1/analytics/dashboard": {
       "get": {
         "tags": [
           "Analytics"
         ],
         "summary": "Get Analytics Dashboard",
-        "description": "Retrieve operational telemetry: tokens saved via caching, TTFT, PRs audited, and cost metrics.",
+        "description": "Retrieve real PostgreSQL-backed operational KPIs across FinOps, Agent, and RAG.",
         "operationId": "get_analytics_dashboard_api_v1_analytics_dashboard_get",
         "responses": {
           "200": {
@@ -2274,27 +2091,33 @@
           },
           "tokens_processed": {
             "type": "integer",
-            "title": "Tokens Processed"
+            "title": "Tokens Processed",
+            "default": 0
           },
           "tokens_saved_cache": {
             "type": "integer",
-            "title": "Tokens Saved Cache"
+            "title": "Tokens Saved Cache",
+            "default": 0
           },
           "cost_savings_usd": {
             "type": "number",
-            "title": "Cost Savings Usd"
+            "title": "Cost Savings Usd",
+            "default": 0.0
           },
           "savings_percentage": {
             "type": "number",
-            "title": "Savings Percentage"
+            "title": "Savings Percentage",
+            "default": 0.0
           },
           "prs_audited": {
             "type": "integer",
-            "title": "Prs Audited"
+            "title": "Prs Audited",
+            "default": 0
           },
           "avg_ttft_ms": {
             "type": "number",
-            "title": "Avg Ttft Ms"
+            "title": "Avg Ttft Ms",
+            "default": 0.0
           },
           "model_distribution": {
             "additionalProperties": {
@@ -2305,7 +2128,8 @@
           },
           "subscription_tier": {
             "type": "string",
-            "title": "Subscription Tier"
+            "title": "Subscription Tier",
+            "default": "standard"
           },
           "tokens_saved_provider_cache": {
             "type": "integer",
@@ -2321,22 +2145,34 @@
             "type": "number",
             "title": "Provider Cache Hit Rate",
             "default": 0.0
+          },
+          "total_requests": {
+            "type": "integer",
+            "title": "Total Requests",
+            "default": 0
+          },
+          "total_cost_usd": {
+            "type": "number",
+            "title": "Total Cost Usd",
+            "default": 0.0
+          },
+          "total_agent_runs": {
+            "type": "integer",
+            "title": "Total Agent Runs",
+            "default": 0
+          },
+          "total_rag_documents": {
+            "type": "integer",
+            "title": "Total Rag Documents",
+            "default": 0
           }
         },
         "type": "object",
         "required": [
-          "tenant_id",
-          "tokens_processed",
-          "tokens_saved_cache",
-          "cost_savings_usd",
-          "savings_percentage",
-          "prs_audited",
-          "avg_ttft_ms",
-          "model_distribution",
-          "subscription_tier"
+          "tenant_id"
         ],
         "title": "AnalyticsDashboard",
-        "description": "Telemetry metrics dashboard visualizing token efficiency and performance."
+        "description": "Real PostgreSQL-backed operational telemetry dashboard."
       },
       "ApprovalDecision": {
         "properties": {
@@ -2487,6 +2323,17 @@
             "type": "string",
             "title": "Masked Key"
           },
+          "key_last4": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Last4"
+          },
           "status": {
             "type": "string",
             "title": "Status"
@@ -2512,6 +2359,17 @@
               }
             ],
             "title": "Updated At"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
           },
           "last_validated_at": {
             "anyOf": [
@@ -2583,6 +2441,17 @@
             ],
             "title": "Masked Key"
           },
+          "key_last4": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Last4"
+          },
           "configured": {
             "type": "boolean",
             "title": "Configured"
@@ -2613,6 +2482,17 @@
               }
             ],
             "title": "Updated At"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
           },
           "last_validated_at": {
             "anyOf": [
@@ -2746,67 +2626,6 @@
           "is_valid"
         ],
         "title": "BYOKValidationResponse"
-      },
-      "ChangelogRequest": {
-        "properties": {
-          "pr_titles": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Pr Titles",
-            "description": "List of merged PR titles"
-          },
-          "commits": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Commits",
-            "description": "List of commit messages"
-          },
-          "webhook_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Webhook Url",
-            "description": "Optional Slack/Discord webhook to broadcast to"
-          }
-        },
-        "type": "object",
-        "title": "ChangelogRequest",
-        "description": "Request payload to synthesize release notes from PR titles and commits."
-      },
-      "ChangelogResponse": {
-        "properties": {
-          "changelog_markdown": {
-            "type": "string",
-            "title": "Changelog Markdown"
-          },
-          "broadcast_sent": {
-            "type": "boolean",
-            "title": "Broadcast Sent"
-          }
-        },
-        "type": "object",
-        "required": [
-          "changelog_markdown",
-          "broadcast_sent"
-        ],
-        "title": "ChangelogResponse",
-        "description": "Generated release notes and broadcast status."
       },
       "ChatMessage": {
         "properties": {
@@ -4081,148 +3900,6 @@
         "title": "ModelListResponse",
         "description": "OpenAI-compatible model list response."
       },
-      "PRAuditRequest": {
-        "properties": {
-          "repo": {
-            "type": "string",
-            "title": "Repo",
-            "description": "Repository full name, e.g. organization/repo"
-          },
-          "pr_number": {
-            "type": "integer",
-            "title": "Pr Number",
-            "description": "Pull request number"
-          },
-          "title": {
-            "type": "string",
-            "title": "Title",
-            "description": "Pull request title"
-          },
-          "raw_diff": {
-            "type": "string",
-            "title": "Raw Diff",
-            "description": "Raw git unified diff content"
-          }
-        },
-        "type": "object",
-        "required": [
-          "repo",
-          "pr_number",
-          "title",
-          "raw_diff"
-        ],
-        "title": "PRAuditRequest",
-        "description": "Request payload to audit a Pull Request diff."
-      },
-      "PRAuditResult": {
-        "properties": {
-          "repo": {
-            "type": "string",
-            "title": "Repo"
-          },
-          "pr_number": {
-            "type": "integer",
-            "title": "Pr Number"
-          },
-          "title": {
-            "type": "string",
-            "title": "Title"
-          },
-          "verdict": {
-            "type": "string",
-            "title": "Verdict"
-          },
-          "summary": {
-            "type": "string",
-            "title": "Summary"
-          },
-          "security_findings": {
-            "items": {
-              "$ref": "#/components/schemas/SecurityFinding"
-            },
-            "type": "array",
-            "title": "Security Findings"
-          },
-          "test_coverage_advisory": {
-            "type": "string",
-            "title": "Test Coverage Advisory"
-          },
-          "suggested_tests": {
-            "items": {
-              "$ref": "#/components/schemas/SuggestedTestScaffold"
-            },
-            "type": "array",
-            "title": "Suggested Tests"
-          },
-          "original_diff_bytes": {
-            "type": "integer",
-            "title": "Original Diff Bytes"
-          },
-          "pruned_diff_bytes": {
-            "type": "integer",
-            "title": "Pruned Diff Bytes"
-          },
-          "tokens_saved_estimate": {
-            "type": "integer",
-            "title": "Tokens Saved Estimate"
-          },
-          "reduction_percentage": {
-            "type": "number",
-            "title": "Reduction Percentage"
-          }
-        },
-        "type": "object",
-        "required": [
-          "repo",
-          "pr_number",
-          "title",
-          "verdict",
-          "summary",
-          "security_findings",
-          "test_coverage_advisory",
-          "suggested_tests",
-          "original_diff_bytes",
-          "pruned_diff_bytes",
-          "tokens_saved_estimate",
-          "reduction_percentage"
-        ],
-        "title": "PRAuditResult",
-        "description": "Result of automated PR code audit."
-      },
-      "PayOSWebhookRequest": {
-        "properties": {
-          "code": {
-            "type": "string",
-            "title": "Code",
-            "description": "Result code (00 = success)",
-            "default": "00"
-          },
-          "desc": {
-            "type": "string",
-            "title": "Desc",
-            "description": "Result message",
-            "default": "success"
-          },
-          "data": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Data",
-            "description": "Transaction details (orderCode, amount, description)"
-          },
-          "signature": {
-            "type": "string",
-            "title": "Signature",
-            "description": "HMAC-SHA256 signature for data integrity"
-          }
-        },
-        "type": "object",
-        "required": [
-          "data",
-          "signature"
-        ],
-        "title": "PayOSWebhookRequest",
-        "description": "Payload sent by PayOS / VietQR webhook."
-      },
       "QuotaStatus": {
         "properties": {
           "tenant_id": {
@@ -4984,35 +4661,6 @@
         "title": "SavingsAttribution",
         "description": "Attribution breakdown of dollar savings per request.\n\nGuarantees no double-counting by strictly partitioning savings sources:\n- cache_hit_usd: Savings from JakeAI Tier 1 (exact Redis) or Tier 2 (semantic Qdrant)\n  avoiding upstream inference completely.\n- physical_reduction_usd: Savings from pre-inference token pruning, two-zone compilation,\n  or RAG context selection reducing input tokens sent to the provider.\n- provider_cache_usd: Savings from upstream prompt KV cache discounts (Anthropic/OpenAI/DeepSeek)\n  net of cache creation surcharges.\n- model_routing_usd: Savings when ModelRouter routes to a lower-cost model fulfilling the task\n  compared to the user's requested model.\n- avoided_retries_usd: Estimated cost avoided by circuit-breaker / failover avoidance."
       },
-      "SecurityFinding": {
-        "properties": {
-          "rule_id": {
-            "type": "string",
-            "title": "Rule Id"
-          },
-          "severity": {
-            "type": "string",
-            "title": "Severity"
-          },
-          "message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "line_snippet": {
-            "type": "string",
-            "title": "Line Snippet"
-          }
-        },
-        "type": "object",
-        "required": [
-          "rule_id",
-          "severity",
-          "message",
-          "line_snippet"
-        ],
-        "title": "SecurityFinding",
-        "description": "Identified security risk in PR diff."
-      },
       "StepExecutionRecord": {
         "properties": {
           "step_number": {
@@ -5079,84 +4727,6 @@
         ],
         "title": "StepExecutionRecord",
         "description": "Observable record of an individual step executed in an agent run."
-      },
-      "SubscriptionInfo": {
-        "properties": {
-          "tenant_id": {
-            "type": "string",
-            "title": "Tenant Id"
-          },
-          "tier": {
-            "type": "string",
-            "title": "Tier"
-          },
-          "plan_name": {
-            "type": "string",
-            "title": "Plan Name"
-          },
-          "monthly_quota": {
-            "type": "integer",
-            "title": "Monthly Quota"
-          },
-          "features": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Features"
-          },
-          "is_active": {
-            "type": "boolean",
-            "title": "Is Active"
-          },
-          "expires_at": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expires At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "tenant_id",
-          "tier",
-          "plan_name",
-          "monthly_quota",
-          "features",
-          "is_active",
-          "expires_at"
-        ],
-        "title": "SubscriptionInfo",
-        "description": "Active subscription status for a tenant."
-      },
-      "SuggestedTestScaffold": {
-        "properties": {
-          "target_file": {
-            "type": "string",
-            "title": "Target File"
-          },
-          "test_framework": {
-            "type": "string",
-            "title": "Test Framework"
-          },
-          "code_template": {
-            "type": "string",
-            "title": "Code Template"
-          }
-        },
-        "type": "object",
-        "required": [
-          "target_file",
-          "test_framework",
-          "code_template"
-        ],
-        "title": "SuggestedTestScaffold",
-        "description": "Automated test scaffold recommendation."
       },
       "TaskState": {
         "properties": {
@@ -5539,16 +5109,8 @@
       "description": "Bring Your Own Key (BYOK) credential management and AES-256-GCM encryption"
     },
     {
-      "name": "DevOps Bot",
-      "description": "Automated PR review, diff pruning, and changelog generation"
-    },
-    {
       "name": "AI Gateway",
       "description": "OpenAI-compatible inference reverse proxy with caching and token quotas"
-    },
-    {
-      "name": "Billing",
-      "description": "VietQR and PayOS webhook payment processing and subscription tier management"
     },
     {
       "name": "Analytics",

@@ -71,7 +71,7 @@ async def test_rag_tenant_isolation_canary_leakage():
 @pytest.mark.asyncio
 async def test_cache_tenant_isolation_canary():
     """Verify semantic cache partitions entries strictly by tenant_id."""
-    cache = SemanticCacheManager()
+    cache = SemanticCacheManager(enabled=True)
     prompt = "What is the primary system master key?"
 
     # Store entry under tenant_a

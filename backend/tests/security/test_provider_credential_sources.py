@@ -55,7 +55,7 @@ def vault(monkeypatch):
 async def test_every_credential_source_is_redacted_through_http(
     vault, monkeypatch, caplog, provider, adapter_name, source, method, fault
 ):
-    module = importlib.import_module("app.providers." + provider)
+    module = importlib.import_module("app.providers.openai_compatible")
     adapter = getattr(module, adapter_name)()
     # Deliberately lacks a regex-recognizable provider prefix.
     canary = "credential." + secrets.token_urlsafe(24)

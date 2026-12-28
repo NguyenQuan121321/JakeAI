@@ -68,18 +68,15 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
                 await client.aclose()
             manager.redis_client = None
     from app.core import byok
-    from app.core.byok_storage import RedisStore
+    from app.db.session import close_db_engine
 
     identity_client = getattr(_app.state, "identity_client", None)
     if identity_client is not None:
         await identity_client.close()
         del _app.state.identity_client
 
-    if byok._byok_manager is not None and isinstance(
-        byok._byok_manager.store, RedisStore
-    ):
-        await byok._byok_manager.store.client.aclose()
-        byok._byok_manager = None
+    byok._byok_manager = None
+    await close_db_engine()
 
 
 def create_application() -> FastAPI:
@@ -305,21 +302,9 @@ def create_application() -> FastAPI:
                     ),
                 },
                 {
-                    "name": "DevOps Bot",
-                    "description": (
-                        "Automated PR review, diff pruning, and changelog generation"
-                    ),
-                },
-                {
                     "name": "AI Gateway",
                     "description": (
                         "OpenAI-compatible inference reverse proxy with caching and token quotas"
-                    ),
-                },
-                {
-                    "name": "Billing",
-                    "description": (
-                        "VietQR and PayOS webhook payment processing and subscription tier management"
                     ),
                 },
                 {

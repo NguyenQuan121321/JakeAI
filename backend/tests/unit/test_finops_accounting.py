@@ -410,7 +410,7 @@ async def test_finops_service_end_to_end_lifecycle():
     assert summary.savings_attribution.physical_reduction_usd > 0.0
 
     # 4. Reconciliation Report
-    report = svc.get_reconciliation_report(tenant_id)
+    report = await svc.get_reconciliation_report(tenant_id)
     assert report.total_reconciled == 2
     assert report.total_estimated_only == 0
 
@@ -446,7 +446,7 @@ async def test_finops_ledger_multi_tenant_isolation():
     )
 
     # Tenant A must ONLY see Tenant A's transactions and summary
-    records_a = svc.get_transactions(tenant_a)
+    records_a = await svc.get_transactions(tenant_a)
     assert len(records_a) == 1
     assert records_a[0].request_id == "req-a-01"
     assert records_a[0].tenant_id == tenant_a
@@ -456,7 +456,7 @@ async def test_finops_ledger_multi_tenant_isolation():
     assert summary_a.total_raw_tokens == 1000
 
     # Tenant B must ONLY see Tenant B's transactions and summary
-    records_b = svc.get_transactions(tenant_b)
+    records_b = await svc.get_transactions(tenant_b)
     assert len(records_b) == 1
     assert records_b[0].request_id == "req-b-01"
     assert records_b[0].tenant_id == tenant_b
@@ -494,7 +494,7 @@ async def test_finops_ledger_zero_secret_leakage():
     )
     assert record.request_id == "req-scrub-01"
 
-    stored_records = svc.get_transactions(tenant_id)
+    stored_records = await svc.get_transactions(tenant_id)
     assert len(stored_records) == 1
     stored_meta = stored_records[0].metadata
 
@@ -505,18 +505,20 @@ async def test_finops_ledger_zero_secret_leakage():
     assert "user_token" not in stored_meta
 
 
-def test_finops_ledger_bounded_ring_buffer_eviction():
-    """Verify bounded ring-buffer evicts oldest records when limit is reached."""
+@pytest.mark.asyncio
+async def test_finops_ledger_bounded_ring_buffer_eviction():
+    """Verify SQL ledger orders newest-first and honors limit while keeping detail cache bounded."""
     ledger = FinOpsLedger(max_records_per_tenant=3)
     tenant_id = "tenant-ring-buffer"
 
     for i in range(5):
-        ledger.record(
+        await ledger.record(
             FinOpsRecord(
                 request_id=f"req-ring-{i}",
                 tenant_id=tenant_id,
                 provider="openai",
                 model="gpt-4o",
+                timestamp=1788700000.0 + i,
                 estimated_local_tokens=100,
                 raw_tokens=100,
                 optimized_tokens=100,
@@ -526,7 +528,7 @@ def test_finops_ledger_bounded_ring_buffer_eviction():
             )
         )
 
-    records = ledger.get_records(tenant_id, limit=10)
+    records = await ledger.get_records(tenant_id, limit=3)
     assert len(records) == 3
     # Newest first: req-ring-4, req-ring-3, req-ring-2
     assert [r.request_id for r in records] == [
@@ -536,13 +538,14 @@ def test_finops_ledger_bounded_ring_buffer_eviction():
     ]
 
 
-def test_finops_ledger_period_filter():
+@pytest.mark.asyncio
+async def test_finops_ledger_period_filter():
     """Verify get_records correctly filters by period (YYYY-MM)."""
     ledger = FinOpsLedger()
     tenant_id = "tenant-period-filter"
 
     # Record 1: September 2026 (timestamp ~ 1788700000)
-    ledger.record(
+    await ledger.record(
         FinOpsRecord(
             request_id="req-sep-2026",
             tenant_id=tenant_id,
@@ -559,7 +562,7 @@ def test_finops_ledger_period_filter():
     )
 
     # Record 2: August 2026 (timestamp ~ 1786000000)
-    ledger.record(
+    await ledger.record(
         FinOpsRecord(
             request_id="req-aug-2026",
             tenant_id=tenant_id,
@@ -575,9 +578,9 @@ def test_finops_ledger_period_filter():
         )
     )
 
-    sep_records = ledger.get_records(tenant_id, period="2026-09")
-    aug_records = ledger.get_records(tenant_id, period="2026-08")
-    jul_records = ledger.get_records(tenant_id, period="2026-07")
+    sep_records = await ledger.get_records(tenant_id, period="2026-09")
+    aug_records = await ledger.get_records(tenant_id, period="2026-08")
+    jul_records = await ledger.get_records(tenant_id, period="2026-07")
 
     assert len(sep_records) == 1
     assert sep_records[0].request_id == "req-sep-2026"

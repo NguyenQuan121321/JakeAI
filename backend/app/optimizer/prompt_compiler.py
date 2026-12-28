@@ -23,13 +23,42 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.optimizer.provider_cache_policy import (
-    PromptCachePolicy,
-    get_provider_cache_policy,
-)
 from app.optimizer.token_pruner import estimate_tokens
 
 logger = logging.getLogger(__name__)
+
+
+def _provider_for_model(model: str) -> str:
+    """Return provider family name for a model without importing providers."""
+    m = (model or "").lower()
+    if "claude" in m:
+        return "anthropic"
+    if "gemini" in m:
+        return "gemini"
+    if "deepseek" in m:
+        return "deepseek"
+    if "llama" in m or "mixtral" in m or "groq" in m:
+        return "groq"
+    if "openrouter" in m or "/" in m:
+        return "openrouter"
+    if "local" in m:
+        return "local"
+    return "openai"
+
+
+def _min_cache_tokens_for_model(model: str, fallback: int) -> int:
+    """Return model-family minimum cacheable prefix tokens without importing providers."""
+    if not model or model == "default":
+        return fallback
+    m = model.lower()
+    if "deepseek" in m:
+        return 64
+    if "gemini" in m:
+        return 32768
+    if any(k in m for k in ("claude", "gpt", "o1", "o3")):
+        return 1024
+    return fallback
+
 
 # Volatile patterns that MUST NOT contaminate Zone 1 (Static Prefix)
 UUID_PATTERN = re.compile(
@@ -69,7 +98,7 @@ class PromptEnvelope(BaseModel):
     )
     provider: str = Field(default="generic", description="Target LLM provider name")
     model: str = Field(default="default", description="Target LLM model identifier")
-    cache_policy: PromptCachePolicy | None = Field(
+    cache_policy: Any | None = Field(
         default=None, description="Resolved provider prompt caching policy"
     )
     tenant_id: str = Field(
@@ -192,13 +221,10 @@ class PromptCompiler:
     ) -> PromptEnvelope:
         """Compile separate static components into Zone 1 and dynamic components into Zone 2."""
         effective_version = version or prompt_version or self.default_version
-        policy = get_provider_cache_policy(model)
         min_tokens = (
             min_cache_tokens
             if min_cache_tokens is not None
-            else (
-                policy.minimum_tokens if model != "default" else self.min_cache_tokens
-            )
+            else _min_cache_tokens_for_model(model, self.min_cache_tokens)
         )
 
         # Assemble Zone 1: Static Prefix
@@ -245,9 +271,9 @@ class PromptCompiler:
             zone1_static_prefix=zone1,
             zone2_dynamic_suffix=zone2,
             static_prefix_hash=static_hash,
-            provider=policy.provider_name,
+            provider=_provider_for_model(model),
             model=model,
-            cache_policy=policy,
+            cache_policy=None,
             tenant_id=tenant_id,
             static_token_count=static_tokens,
             dynamic_token_count=dynamic_tokens,

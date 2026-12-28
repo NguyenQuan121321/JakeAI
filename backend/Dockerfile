@@ -52,7 +52,8 @@ COPY --from=builder /install /usr/local
 
 # Copy application source code
 COPY --chown=appuser:appgroup app/ /app/app/
-COPY --chown=appuser:appgroup pyproject.toml /app/
+COPY --chown=appuser:appgroup alembic/ /app/alembic/
+COPY --chown=appuser:appgroup alembic.ini pyproject.toml /app/
 
 USER appuser
 
