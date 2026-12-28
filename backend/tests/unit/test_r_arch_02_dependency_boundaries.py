@@ -51,12 +51,10 @@ import pytest
 
 from app.agent.backends.jakeai import JakeAIBackend
 from app.agent.capabilities.financial_analysis import (
-    DEFAULT_OPERATING_EXPENSES,
-    DEFAULT_REVENUE,
-    extract_financial_figures,
+    ebitda as canonical_ebitda,
 )
 from app.agent.capabilities.financial_analysis import (
-    ebitda as canonical_ebitda,
+    extract_financial_figures,
 )
 from app.agent.capabilities.financial_analysis import (
     operating_income as canonical_operating_income,
@@ -272,7 +270,7 @@ def test_financial_capability_formulas_defined_exactly_once() -> None:
     The default figures and the EBITDA adjustment factor may appear only in
     ``app/agent/capabilities/financial_analysis.py``.
     """
-    magic_markers = ("1500000", "950000", "1.12")
+    magic_markers = ("1500000", "1_500_000", "950000", "950_000", "1.12")
     violations: list[str] = []
     for mod_name, path in _iter_app_modules():
         if mod_name == "app.agent.capabilities.financial_analysis":
@@ -368,11 +366,25 @@ async def test_all_drivers_match_canonical_capability_arithmetic() -> None:
     )
     assert analysis["ebitda"] == pytest.approx(canonical_ebitda(expected_income))
 
-    # 2. Degraded planner fallback parity (canonical default figures).
+    # 2. Degraded planner fallback parity with explicit figures and honest refusal without them.
     planner = BoundedPlanner(backend=JakeAIBackend())
     plan = Plan(task_id="task-arch-02", goal="Calculate operating margin")
-    action = await planner.determine_next_action(
+    missing_action = await planner.determine_next_action(
         goal="Calculate operating margin and EBITDA",
+        plan=plan,
+        history=[],
+        available_tools=[],
+        current_iteration=0,
+        elapsed_time_seconds=0.0,
+        tenant_id="tenant-arch-02",
+    )
+    assert missing_action.action_type.value == "finish"
+    assert "Explicit revenue and operating expense" in (
+        missing_action.final_output or ""
+    )
+
+    action = await planner.determine_next_action(
+        goal=f"Calculate operating margin and EBITDA for revenue ${revenue:,.2f} and expenses ${expenses:,.2f}",
         plan=plan,
         history=[],
         available_tools=[],  # no calculator -> deterministic synthesis branch
@@ -381,26 +393,23 @@ async def test_all_drivers_match_canonical_capability_arithmetic() -> None:
         tenant_id="tenant-arch-02",
     )
     assert action.action_type.value == "finish"
-    default_income = canonical_operating_income(
-        DEFAULT_REVENUE, DEFAULT_OPERATING_EXPENSES
-    )
     final = action.final_output or ""
-    assert f"${default_income:,.2f}" in final
-    assert (
-        f"{canonical_operating_margin_pct(default_income, DEFAULT_REVENUE)}%" in final
-    )
-    assert f"${canonical_ebitda(default_income):,.2f}" in final
-    assert f"${DEFAULT_REVENUE:,.2f}" in final
+    assert f"${expected_income:,.2f}" in final
+    assert f"{canonical_operating_margin_pct(expected_income, revenue)}%" in final
+    assert f"${canonical_ebitda(expected_income):,.2f}" in final
+    assert f"${revenue:,.2f}" in final
 
 
 @pytest.mark.asyncio
 async def test_engine_financial_step_matches_canonical_capability() -> None:
-    """Rule 9 (engine): the canonical DAG engine's financial step output equals
-    the canonical capability values for the default figures."""
+    """Rule 9 (engine): the canonical DAG engine uses explicit figures only."""
     engine = ExecutionEngine()
-    step = PlanStep(step_id="s1", description="financial analysis")
-    task_spec = TaskSpec(
-        task_id="task-arch-02", tenant_id="tenant-arch-02", goal="financial analysis"
+    revenue, expenses = 2_400_000.0, 1_150_000.25
+    step_missing = PlanStep(step_id="s0", description="financial analysis")
+    task_missing = TaskSpec(
+        task_id="task-arch-02-missing",
+        tenant_id="tenant-arch-02",
+        goal="financial analysis",
     )
     context = ExecutionContext(tenant_id="tenant-arch-02")
     run_state = RunState(
@@ -409,25 +418,42 @@ async def test_engine_financial_step_matches_canonical_capability() -> None:
         tenant_id="tenant-arch-02",
         user_id="user-arch-02",
     )
+    _, res_missing, _ = await engine._execute_single_step(
+        step=step_missing,
+        task_spec=task_missing,
+        context=context,
+        run_state=run_state,
+        accumulated_outputs={},
+        _elapsed_seconds=0.0,
+    )
+    assert res_missing.output["status"] == "insufficient_data"
+
+    step = PlanStep(
+        step_id="s1",
+        description=f"financial analysis for revenue ${revenue:,.2f} and expenses ${expenses:,.2f}",
+    )
+    task_spec = TaskSpec(
+        task_id="task-arch-02",
+        tenant_id="tenant-arch-02",
+        goal=step.description,
+    )
     _, res, _ = await engine._execute_single_step(
         step=step,
         task_spec=task_spec,
         context=context,
         run_state=run_state,
-        accumulated_outputs={},  # no banking outputs -> canonical default figures
+        accumulated_outputs={},
         _elapsed_seconds=0.0,
     )
-    default_income = canonical_operating_income(
-        DEFAULT_REVENUE, DEFAULT_OPERATING_EXPENSES
-    )
+    expected_income = canonical_operating_income(revenue, expenses)
     output = res.output
-    assert output["revenue"] == DEFAULT_REVENUE
-    assert output["operating_expenses"] == DEFAULT_OPERATING_EXPENSES
-    assert output["operating_income"] == round(default_income, 2)
+    assert output["revenue"] == revenue
+    assert output["operating_expenses"] == expenses
+    assert output["operating_income"] == round(expected_income, 2)
     assert output["operating_margin_pct"] == canonical_operating_margin_pct(
-        round(default_income, 2), DEFAULT_REVENUE
+        round(expected_income, 2), revenue
     )
-    assert output["ebitda"] == round(canonical_ebitda(round(default_income, 2)), 2)
+    assert output["ebitda"] == round(canonical_ebitda(round(expected_income, 2)), 2)
 
 
 @pytest.mark.asyncio
@@ -493,9 +519,11 @@ def test_registry_discovers_builtin_tools_through_policy() -> None:
         m.name
         for m in registry.discover(
             user_roles=["user"],
-            user_permissions=["finnapigo:read", "files:read", "agent:read_files"],
+            user_permissions=["files:read", "agent:read_files"],
         )
     }
-    assert "get_account_balance" in explicit
     assert "read_file" in explicit
-    assert registry.get("get_account_balance") is not None
+    assert registry.get("get_account_balance") is None
+    assert registry.get("list_transactions") is None
+    assert registry.get("get_tenant_limits") is None
+    assert registry.get("terminal_exec") is None

@@ -389,14 +389,28 @@ async def test_rag_pipeline_retrieve_and_select() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rag_pipeline_generate_grounded_answer() -> None:
+async def test_rag_pipeline_generate_grounded_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify RAGPipeline generate_grounded_answer synthesizes answer with citations."""
+    from unittest.mock import AsyncMock
+
+    import app.rag.pipeline as pipeline_mod
+
     pipeline = RAGPipeline()
     req = DocumentIngestRequest(
         content="Quarterly dividend declared at $0.85 per share payable on October 15, 2026.",
         source="Dividend Notice",
     )
     await pipeline.ingest_document(request=req, tenant_id="tenant-gen-test")
+
+    monkeypatch.setattr(
+        pipeline_mod,
+        "call_upstream_llm",
+        AsyncMock(
+            return_value="Quarterly dividend declared at $0.85 per share payable on October 15, 2026."
+        ),
+    )
 
     gen_res = await pipeline.generate_grounded_answer(
         query="What is the dividend declared per share and payment date?",
@@ -411,10 +425,15 @@ async def test_rag_pipeline_generate_grounded_answer() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rag_api_endpoints_integration() -> None:
+async def test_rag_api_endpoints_integration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify /api/v1/rag/query and /api/v1/rag/generate endpoints with HTTP client."""
+    from unittest.mock import AsyncMock
+
     from httpx import ASGITransport, AsyncClient
 
+    import app.rag.pipeline as pipeline_mod
     from app.main import app
     from tests.fixtures.auth import create_test_jwt
 
@@ -422,6 +441,14 @@ async def test_rag_api_endpoints_integration() -> None:
         tenant_id="tenant-api-rag", permissions=["rag:read", "rag:write", "chat:write"]
     )
     headers = {"Authorization": f"Bearer {token}"}
+
+    monkeypatch.setattr(
+        pipeline_mod,
+        "call_upstream_llm",
+        AsyncMock(
+            return_value="Cloud division achieved $75,000,000 in Q3 revenue with 48% gross margin."
+        ),
+    )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -465,3 +492,12 @@ async def test_rag_api_endpoints_integration() -> None:
         assert gen_data["tenant_id"] == "tenant-api-rag"
         assert len(gen_data["answer"]) > 0
         assert gen_data["context_tokens"] > 0
+
+        # 4. Upstream provider returning None must return honest HTTP 503
+        monkeypatch.setattr(
+            pipeline_mod, "call_upstream_llm", AsyncMock(return_value=None)
+        )
+        fail_resp = await client.post(
+            "/api/v1/rag/generate", json=gen_payload, headers=headers
+        )
+        assert fail_resp.status_code == 503

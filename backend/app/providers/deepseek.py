@@ -48,6 +48,18 @@ class DeepSeekAdapter(LLMProvider):
     """Production adapter for DeepSeek V3 / R1 reasoning models."""
 
     provider_name: str = "deepseek"
+    _ALLOWED_EXTRA_PARAMS: frozenset[str] = frozenset(
+        {
+            "top_p",
+            "stop",
+            "presence_penalty",
+            "frequency_penalty",
+            "tool_choice",
+            "stream_options",
+            "logprobs",
+            "top_logprobs",
+        }
+    )
 
     def capabilities(self, model: str) -> ModelCapabilities:
         return ModelCapabilityCatalog.get(model, provider=self.provider_name)
@@ -120,7 +132,9 @@ class DeepSeekAdapter(LLMProvider):
             else:
                 payload["response_format"] = request.response_format
         if request.extra_params:
-            payload.update(request.extra_params)
+            for k, v in request.extra_params.items():
+                if k in self._ALLOWED_EXTRA_PARAMS:
+                    payload[k] = v
 
         return headers, payload
 

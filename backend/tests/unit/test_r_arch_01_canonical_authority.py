@@ -38,10 +38,6 @@ from app.agent.registry.capability_patterns import (
 from app.agent.runtime.manager import AgentRuntimeManager
 from app.agent.runtime.models import AgentConfig
 from app.agent.state.models import RunStatus, TaskStatus
-from app.agent.tools.builtins.finnapigo_tools import (
-    FinnApiGoBalanceTool,
-    FinnApiGoTransactionsTool,
-)
 from app.agents.supervisor import classify_intent
 from app.core.config import get_settings
 from app.core.llm_provider import resolve_provider_credentials
@@ -291,53 +287,7 @@ async def test_credential_resolution_byok_first_then_platform() -> None:
 
 
 # ===========================================================================
-# 4. Tool identity & OBO authority — single source in the tool
-# ===========================================================================
-
-
-@pytest.mark.asyncio
-async def test_balance_tool_is_single_obo_and_account_authority() -> None:
-    """The tool honors provided OBO tokens and owns the tenant account default."""
-    tool = FinnApiGoBalanceTool()
-
-    provided = await tool.execute(
-        {}, {"tenant_id": "tenant-arch-01", "obo_token": "A" * 60}
-    )
-    assert provided.success
-    assert provided.output["authorization"].startswith("Bearer " + "A" * 15)
-    assert provided.output["account_id"] == "ACC-TENANT-A-01"
-
-    from fastapi import HTTPException
-
-    with pytest.raises(HTTPException) as denied:
-        await tool.execute({}, {"tenant_id": "tenant-arch-01"})
-    assert denied.value.status_code == 503
-
-
-@pytest.mark.asyncio
-async def test_transactions_tool_honors_provided_obo_token() -> None:
-    tool = FinnApiGoTransactionsTool()
-    result = await tool.execute(
-        {"limit": 5}, {"tenant_id": "tenant-arch-01", "obo_token": "B" * 60}
-    )
-    assert result.success
-    assert result.output["authorization"].startswith("Bearer " + "B" * 15)
-
-
-def test_tenant_account_identity_derived_exactly_once() -> None:
-    """The ACC-<tenant>-01 derivation must exist only in the builtin tool."""
-    owners = [
-        rel
-        for rel, src in _app_sources().items()
-        if "ACC-{" in src and "test" not in rel
-    ]
-    assert owners == ["app/agent/tools/builtins/finnapigo_tools.py"], (
-        f"Tenant account identity derivation duplicated in {owners}"
-    )
-
-
-# ===========================================================================
-# 5. Managed runtime — single wired backend dispatch
+# 4. Managed runtime — single wired backend dispatch
 # ===========================================================================
 
 

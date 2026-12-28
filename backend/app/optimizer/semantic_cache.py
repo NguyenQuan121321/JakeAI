@@ -377,6 +377,7 @@ class SemanticCacheManager:
         self.default_ttl = default_ttl
         self.collection_name = collection_name
         self.qdrant_client = qdrant_client
+        self._injected_qdrant = qdrant_client is not None
         self._embedding_provider = embedding_provider
         # Local in-memory store for fallback / fast testing
         self._memory_exact: dict[str, SemanticCacheEntry] = {}
@@ -439,6 +440,7 @@ class SemanticCacheManager:
             )
             client = AsyncQdrantClient(
                 url=settings.QDRANT_URL,
+                api_key=settings.QDRANT_API_KEY or None,
                 timeout=1,
                 check_compatibility=False,
             )
@@ -474,9 +476,9 @@ class SemanticCacheManager:
                 exc,
             )
             self._qdrant_available = False
-            self._qdrant_retry_after = time.time() + 60.0
+            self._qdrant_retry_after = time.time() + 30.0
             _qdrant_global_available = False
-            _qdrant_global_retry_after = time.time() + 60.0
+            _qdrant_global_retry_after = time.time() + 30.0
             self.qdrant_client = None
             return None
 
@@ -794,9 +796,10 @@ class SemanticCacheManager:
                     "Qdrant semantic search error: %s; falling back to in-memory store",
                     exc,
                 )
-                if self.qdrant_client is None:
+                if not self._injected_qdrant:
+                    self.qdrant_client = None
                     self._qdrant_available = False
-                    self._qdrant_retry_after = time.time() + 60.0
+                    self._qdrant_retry_after = time.time() + 30.0
 
         # 2b. In-memory vector fallback search
         best_match: SemanticCacheEntry | None = None
@@ -1014,9 +1017,10 @@ class SemanticCacheManager:
                 raise
             except Exception as exc:
                 logger.debug("Failed to upsert semantic entry to Qdrant: %s", exc)
-                if self.qdrant_client is None:
+                if not self._injected_qdrant:
+                    self.qdrant_client = None
                     self._qdrant_available = False
-                    self._qdrant_retry_after = time.time() + 60.0
+                    self._qdrant_retry_after = time.time() + 30.0
 
         # 3. Write to in-memory exact and semantic stores
         self._memory_exact[exact_key] = entry
@@ -1052,7 +1056,12 @@ class SemanticCacheManager:
                         deleted = await redis_conn.delete(*keys)
                         cleared_count = max(cleared_count, int(deleted))
                 except Exception:
+                    settings = get_settings()
                     self._redis_available = False
+                    self._redis_retry_after = (
+                        time.time() + settings.REDIS_COOLDOWN_SECONDS
+                    )
+                    self.redis_client = None
 
             if qdrant is not None and self._qdrant_available:
                 try:
@@ -1072,8 +1081,10 @@ class SemanticCacheManager:
                     )
                 except Exception as exc:
                     logger.debug("Failed to delete tenant points from Qdrant: %s", exc)
-                    if self.qdrant_client is None:
+                    if not self._injected_qdrant:
+                        self.qdrant_client = None
                         self._qdrant_available = False
+                        self._qdrant_retry_after = time.time() + 30.0
         else:
             cleared_count = len(self._memory_exact)
             self._memory_exact.clear()
@@ -1087,7 +1098,12 @@ class SemanticCacheManager:
                         deleted = await redis_conn.delete(*keys)
                         cleared_count = max(cleared_count, int(deleted))
                 except Exception:
+                    settings = get_settings()
                     self._redis_available = False
+                    self._redis_retry_after = (
+                        time.time() + settings.REDIS_COOLDOWN_SECONDS
+                    )
+                    self.redis_client = None
 
             if qdrant is not None and self._qdrant_available:
                 try:
@@ -1099,8 +1115,10 @@ class SemanticCacheManager:
                     )
                 except Exception as exc:
                     logger.debug("Failed to clear all points from Qdrant: %s", exc)
-                    if self.qdrant_client is None:
+                    if not self._injected_qdrant:
+                        self.qdrant_client = None
                         self._qdrant_available = False
+                        self._qdrant_retry_after = time.time() + 30.0
 
         return cleared_count
 

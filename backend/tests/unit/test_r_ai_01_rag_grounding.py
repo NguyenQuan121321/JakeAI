@@ -478,8 +478,21 @@ async def test_scenario_11_all_claims_contradicted_abstained() -> None:
 @pytest.mark.asyncio
 async def test_scenario_12_public_http_api_boundary_grounding(
     auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify public HTTP endpoint /api/v1/rag/generate executes full 10-step RAG and returns grounding provenance."""
+    from unittest.mock import AsyncMock
+
+    import app.rag.pipeline as pipeline_mod
+
+    monkeypatch.setattr(
+        pipeline_mod,
+        "call_upstream_llm",
+        AsyncMock(
+            return_value="Enterprise software maintenance revenue was $65,000,000 for Q3."
+        ),
+    )
+
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://testserver",

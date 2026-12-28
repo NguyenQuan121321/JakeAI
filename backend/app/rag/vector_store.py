@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -41,6 +42,7 @@ class QdrantVectorStore:
         collection_name: str = "jakeai_documents",
         dimension: int | None = None,
         url: str | None = None,
+        api_key: str | None = None,
         embedding_provider: EmbeddingProvider | None = None,
     ) -> None:
         self.collection_name = collection_name
@@ -53,6 +55,9 @@ class QdrantVectorStore:
 
         settings = get_settings()
         self.url = url or settings.QDRANT_URL
+        self.api_key: str | None = (
+            api_key if api_key is not None else (settings.QDRANT_API_KEY or None)
+        )
 
         # In-memory storage fallback: tenant_id -> point_id -> (DocumentChunk, embedding)
         self._memory_vectors: dict[
@@ -60,44 +65,55 @@ class QdrantVectorStore:
         ] = {}
         self._client: Any = None
         self._is_qdrant_available = False
+        self._qdrant_retry_after: float = 0.0
+        self._qdrant_cooldown_seconds: float = 30.0
 
     async def _get_client(self) -> Any:
-        """Lazily initialize Qdrant client connection and ensure collection exists."""
-        if self._client is None:
-            try:
-                from qdrant_client import AsyncQdrantClient
-                from qdrant_client.http import models
+        """Lazily initialize Qdrant client connection with bounded retry cooldown."""
+        if self._client is not None and self._is_qdrant_available:
+            return self._client
+        now = time.monotonic()
+        if not self._is_qdrant_available and now < self._qdrant_retry_after:
+            return None
+        try:
+            from qdrant_client import AsyncQdrantClient
+            from qdrant_client.http import models
 
-                client = AsyncQdrantClient(
-                    url=self.url, timeout=1, check_compatibility=False
+            client = AsyncQdrantClient(
+                url=self.url,
+                api_key=self.api_key,
+                timeout=1,
+                check_compatibility=False,
+            )
+            if await client.collection_exists(self.collection_name):
+                col_info = await client.get_collection(self.collection_name)
+                # Check dimension
+                existing_dim = getattr(
+                    getattr(col_info.config.params, "vectors", None), "size", None
                 )
-                if await client.collection_exists(self.collection_name):
-                    col_info = await client.get_collection(self.collection_name)
-                    # Check dimension
-                    existing_dim = getattr(
-                        getattr(col_info.config.params, "vectors", None), "size", None
+                if existing_dim is not None and existing_dim != self.dimension:
+                    raise DimensionMismatchError(
+                        f"Qdrant collection '{self.collection_name}' has dimension {existing_dim}, "
+                        f"which does not match embedding provider dimension {self.dimension}"
                     )
-                    if existing_dim is not None and existing_dim != self.dimension:
-                        raise DimensionMismatchError(
-                            f"Qdrant collection '{self.collection_name}' has dimension {existing_dim}, "
-                            f"which does not match embedding provider dimension {self.dimension}"
-                        )
-                else:
-                    await client.create_collection(
-                        collection_name=self.collection_name,
-                        vectors_config=models.VectorParams(
-                            size=self.dimension,
-                            distance=models.Distance.COSINE,
-                        ),
-                    )
-                self._client = client
-                self._is_qdrant_available = True
-            except DimensionMismatchError:
-                raise
-            except Exception as exc:
-                logger.debug("Qdrant unavailable (%s), using in-memory store", exc)
-                self._client = None
-                self._is_qdrant_available = False
+            else:
+                await client.create_collection(
+                    collection_name=self.collection_name,
+                    vectors_config=models.VectorParams(
+                        size=self.dimension,
+                        distance=models.Distance.COSINE,
+                    ),
+                )
+            self._client = client
+            self._is_qdrant_available = True
+            self._qdrant_retry_after = 0.0
+        except DimensionMismatchError:
+            raise
+        except Exception as exc:
+            logger.debug("Qdrant unavailable (%s), using in-memory store", exc)
+            self._client = None
+            self._is_qdrant_available = False
+            self._qdrant_retry_after = time.monotonic() + self._qdrant_cooldown_seconds
         return self._client
 
     async def upsert(self, chunks: list[DocumentChunk]) -> None:
@@ -161,7 +177,11 @@ class QdrantVectorStore:
                 logger.warning(
                     "Failed to upsert to Qdrant (%s), in-memory copy retained", exc
                 )
+                self._client = None
                 self._is_qdrant_available = False
+                self._qdrant_retry_after = (
+                    time.monotonic() + self._qdrant_cooldown_seconds
+                )
 
     async def search(
         self,
@@ -235,7 +255,11 @@ class QdrantVectorStore:
                 logger.warning(
                     "Qdrant search failed (%s), falling back to in-memory store", exc
                 )
+                self._client = None
                 self._is_qdrant_available = False
+                self._qdrant_retry_after = (
+                    time.monotonic() + self._qdrant_cooldown_seconds
+                )
 
         # In-Memory Cosine Similarity Fallback with hard tenant filter
         tenant_entries = self._memory_vectors.get(tenant_id, {})

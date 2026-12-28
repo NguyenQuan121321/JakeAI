@@ -47,6 +47,28 @@ class OpenAIAdapter(LLMProvider):
     """Production adapter for OpenAI GPT/o-series models."""
 
     provider_name: str = "openai"
+    _ALLOWED_EXTRA_PARAMS: frozenset[str] = frozenset(
+        {
+            "top_p",
+            "n",
+            "stop",
+            "presence_penalty",
+            "frequency_penalty",
+            "logit_bias",
+            "user",
+            "seed",
+            "tool_choice",
+            "parallel_tool_calls",
+            "stream_options",
+            "max_completion_tokens",
+            "reasoning_effort",
+            "metadata",
+            "service_tier",
+            "store",
+            "logprobs",
+            "top_logprobs",
+        }
+    )
 
     def capabilities(self, model: str) -> ModelCapabilities:
         return ModelCapabilityCatalog.get(model, provider=self.provider_name)
@@ -118,7 +140,9 @@ class OpenAIAdapter(LLMProvider):
             else:
                 payload["response_format"] = request.response_format
         if request.extra_params:
-            payload.update(request.extra_params)
+            for k, v in request.extra_params.items():
+                if k in self._ALLOWED_EXTRA_PARAMS:
+                    payload[k] = v
 
         return headers, payload
 

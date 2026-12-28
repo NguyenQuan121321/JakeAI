@@ -9,12 +9,10 @@ graph state, resilience, and messaging around it (R-ARCH-02).
 from typing import Any
 
 from app.agent.capabilities.financial_analysis import (
-    DEFAULT_OPERATING_EXPENSES,
-    DEFAULT_REVENUE,
-    extract_financial_figures,
+    ebitda as compute_ebitda,
 )
 from app.agent.capabilities.financial_analysis import (
-    ebitda as compute_ebitda,
+    extract_financial_figures,
 )
 from app.agent.capabilities.financial_analysis import (
     operating_income as compute_operating_income,
@@ -39,8 +37,22 @@ async def financial_specialist_node(state: AgentState) -> dict[str, Any]:
     revision_count = state.get("revision_count", 0)
 
     figures = extract_financial_figures(prompt)
-    revenue = figures[0] if len(figures) > 0 else DEFAULT_REVENUE
-    expenses = figures[1] if len(figures) > 1 else DEFAULT_OPERATING_EXPENSES
+    if len(figures) < 2:
+        return {
+            "current_agent": "financial_specialist",
+            "workflow_phase": "financial_analysis",
+            "financial_analysis": {},
+            "mascot_state": "idle",
+            "next_agent": "verifier",
+            "messages": [
+                *state.get("messages", []),
+                "Financial Specialist: Explicit revenue and operating expense figures are required to perform financial analysis.",
+            ],
+            "revision_count": revision_count,
+        }
+
+    revenue = figures[0]
+    expenses = figures[1]
 
     operating_income = compute_operating_income(revenue, expenses)
     operating_margin = compute_operating_margin_pct(operating_income, revenue)

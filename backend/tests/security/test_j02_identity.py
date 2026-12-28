@@ -9,6 +9,7 @@ import hmac
 import json
 import secrets
 import time
+from datetime import UTC, datetime
 
 import httpx
 import jwt
@@ -217,16 +218,22 @@ def test_ttl_skew_and_immutable_retirement(policy, monkeypatch):
     ]:
         with pytest.raises(ValueError):
             verify_access(encode(policy, payload), policy)
+
+    def _rfc3339(ts: float) -> str:
+        return datetime.fromtimestamp(int(ts), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     previous = base64.b64encode(secrets.token_bytes(32)).decode()
     rotated = policy.model_copy(
         update={
             "JWT_SECRET_PREVIOUS": previous,
             "JWT_PREVIOUS_KEY_ID": "old",
-            "JWT_PREVIOUS_LAST_ISSUED_AT": now - 929,
+            "JWT_PREVIOUS_LAST_ISSUED_AT": _rfc3339(now - 929),
         }
     )
     assert "old" in configured_keys(rotated)
-    retired = rotated.model_copy(update={"JWT_PREVIOUS_LAST_ISSUED_AT": now - 930})
+    retired = rotated.model_copy(
+        update={"JWT_PREVIOUS_LAST_ISSUED_AT": _rfc3339(now - 930)}
+    )
     assert "old" not in configured_keys(retired)
     recreated = Settings(
         _env_file=None,
@@ -236,6 +243,15 @@ def test_ttl_skew_and_immutable_retirement(policy, monkeypatch):
         IDENTITY_STATE_SECRET=policy.IDENTITY_STATE_SECRET,
     )
     assert "old" not in configured_keys(recreated)
+    for bad_ts in (
+        now - 10,
+        datetime.fromtimestamp(now - 10, tz=UTC).isoformat(),
+        _rfc3339(now + 60),
+        "not-a-timestamp",
+    ):
+        invalid = rotated.model_copy(update={"JWT_PREVIOUS_LAST_ISSUED_AT": bad_ts})
+        with pytest.raises(ValueError):
+            configured_keys(invalid)
 
 
 def state_response(payload, **changes):
@@ -506,5 +522,183 @@ async def test_agent_only_grants_reach_actual_dispatch_with_fresh_state(
             assert run.json()["status"] == "completed"
             assert run.json()["final_output"] == "synthetic completion"
             assert calls and set(calls) == {"tenant-a"}
+    finally:
+        await adapter.close()
+
+
+@pytest.mark.parametrize("offset", [-14, 14])
+async def test_state_adapter_accepts_clock_skew_within_15s(policy, offset):
+    payload = claims()
+    adapter = IdentityStateClient(policy)
+    await adapter.client.aclose()
+    adapter.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                json=state_response(payload, checked_at=int(time.time()) + offset),
+            )
+        )
+    )
+    await adapter.check(encode(policy, payload), payload)
+    await adapter.close()
+
+
+@pytest.mark.parametrize("offset", [-16, 16])
+async def test_state_adapter_rejects_clock_skew_beyond_15s(policy, offset):
+    payload = claims()
+    adapter = IdentityStateClient(policy)
+    await adapter.client.aclose()
+    adapter.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                json=state_response(payload, checked_at=int(time.time()) + offset),
+            )
+        )
+    )
+    with pytest.raises(HTTPException) as error:
+        await adapter.check(encode(policy, payload), payload)
+    assert error.value.status_code == 503
+    await adapter.close()
+
+
+async def test_state_adapter_retries_once_on_connect_timeout_only(policy):
+    payload = claims()
+    adapter = IdentityStateClient(policy)
+    await adapter.client.aclose()
+    attempts = 0
+
+    def handler(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ConnectTimeout("cold start connect timeout", request=request)
+        return httpx.Response(200, json=state_response(payload))
+
+    adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    await adapter.check(encode(policy, payload), payload)
+    assert attempts == 2
+
+    # Double connect timeout fails closed with 503 after exactly 2 attempts.
+    adapter._positive_cache.clear()
+    attempts = 0
+
+    def always_timeout(request):
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ConnectTimeout("persistent timeout", request=request)
+
+    adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(always_timeout))
+    with pytest.raises(HTTPException) as error:
+        await adapter.check(encode(policy, payload), payload)
+    assert error.value.status_code == 503
+    assert attempts == 2
+
+    # Non-retryable statuses never retry.
+    for status_code, body, expected in (
+        (401, {"active": False}, 401),
+        (403, {"error": "tenant_denied"}, 503),
+        (429, {"error": "rate_limited"}, 503),
+    ):
+        adapter._positive_cache.clear()
+        attempts = 0
+
+        def non_retry(_request, sc=status_code, b=body):
+            nonlocal attempts
+            attempts += 1
+            return httpx.Response(sc, json=b)
+
+        adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(non_retry))
+        with pytest.raises(HTTPException) as error:
+            await adapter.check(encode(policy, payload), payload)
+        assert error.value.status_code == expected
+        assert attempts == 1
+    await adapter.close()
+
+
+async def test_state_adapter_bounded_positive_ttl_cache_and_fail_closed(
+    policy, monkeypatch
+):
+    payload = claims()
+    adapter = IdentityStateClient(policy)
+    await adapter.client.aclose()
+    calls = 0
+    max_cache = 10
+
+    def handler(_request):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200, json=state_response(payload, max_cache_seconds=max_cache)
+        )
+
+    adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    fake_clock = 100.0
+    monkeypatch.setattr(time, "monotonic", lambda: fake_clock)
+
+    token = encode(policy, payload)
+    await adapter.check(token, payload)
+    assert calls == 1
+    # Cache hit within TTL.
+    fake_clock = 105.0
+    await adapter.check(token, payload)
+    assert calls == 1
+
+    # Different perms or auth_epoch bypasses cache.
+    changed_perms = {**payload, "perms": ["chat:read", "rag:read"]}
+    await adapter.check(encode(policy, changed_perms), changed_perms)
+    assert calls == 2
+
+    # Cache expiry re-queries and fails closed on error (never serves stale active).
+    fake_clock = 111.0
+    adapter.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(401, json={"active": False})
+        )
+    )
+    with pytest.raises(HTTPException) as error:
+        await adapter.check(token, payload)
+    assert error.value.status_code == 401
+    assert len(adapter._positive_cache) == 1
+
+    # max_cache_seconds == 0 is not cached.
+    max_cache = 0
+    calls = 0
+    adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    await adapter.check(token, payload)
+    await adapter.check(token, payload)
+    assert calls == 2
+
+    # LRU cap stays bounded at 2048 entries.
+    for i in range(2060):
+        key = (f"jti-{i}", "tid", "sid", 0, 0, "perms")
+        adapter._cache_set(key, 15)
+    assert len(adapter._positive_cache) == 2048
+    await adapter.close()
+
+
+async def test_finops_write_enforced_by_exact_permission_not_role(policy):
+    app, adapter = await application(policy)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            # Exact permission grants access regardless of informational role.
+            ok_token = encode(policy, claims(perms=["finops:write"], role="user"))
+            ok_resp = await client.post(
+                "/api/v1/finops/budget",
+                json={"token_quota": 2000000},
+                headers={"Authorization": "Bearer " + ok_token},
+            )
+            assert ok_resp.status_code == 200
+
+            # Legacy tenant_admin role without permission is denied.
+            denied_token = encode(policy, claims(perms=[], role="tenant_admin"))
+            denied_resp = await client.post(
+                "/api/v1/finops/budget",
+                json={"token_quota": 2000000},
+                headers={"Authorization": "Bearer " + denied_token},
+            )
+            assert denied_resp.status_code == 403
     finally:
         await adapter.close()

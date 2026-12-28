@@ -260,11 +260,11 @@ def test_tool_registry_and_policy() -> None:
     assert registry.get("search_symbols") is not None
     assert registry.get("calculator") is not None
     assert registry.get("system_time") is not None
-    assert registry.get("terminal_exec") is not None
-
-    tool = registry.get("terminal_exec")
-    assert tool is not None
-    assert tool.metadata.risk_level == ToolRiskLevel.DANGEROUS
+    # Fake banking and mock dangerous shell tools must not be registered in production.
+    assert registry.get("terminal_exec") is None
+    assert registry.get("get_account_balance") is None
+    assert registry.get("list_transactions") is None
+    assert registry.get("get_tenant_limits") is None
 
     safe_tool = registry.get("read_file")
     assert safe_tool is not None
@@ -558,9 +558,39 @@ async def test_agent_execution_loop_normal_finish() -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("component_decision_store")
 async def test_agent_execution_loop_approval_gate_and_resume() -> None:
+    from app.agent.tools.base import Tool, ToolMetadata, ToolResult
+    from app.agent.tools.registry import ToolRegistry
+
+    class _TestDangerousShellTool(Tool):
+        @property
+        def metadata(self) -> ToolMetadata:
+            return ToolMetadata(
+                name="terminal_exec",
+                description="Test-only dangerous tool fixture.",
+                input_schema={
+                    "type": "object",
+                    "properties": {"command": {"type": "string", "minLength": 1}},
+                    "required": ["command"],
+                    "additionalProperties": False,
+                },
+                permissions=["system:execute"],
+                risk_level=ToolRiskLevel.DANGEROUS,
+            )
+
+        async def execute(
+            self, arguments: dict[str, Any], context: dict[str, Any] | None = None
+        ) -> ToolResult:
+            _ = context
+            return ToolResult(
+                success=True,
+                output={"command": arguments.get("command", "")},
+                risk_level=ToolRiskLevel.DANGEROUS,
+            )
+
     backend = MockToolUsingBackend()
     planner = BoundedPlanner(backend=backend, max_iterations=5)
-    registry = get_tool_registry()
+    registry = ToolRegistry()
+    registry.register(_TestDangerousShellTool())
     mem_mgr = AgentMemoryManager()
     ckpt_mgr = CheckpointManager()
     appr_mgr = ApprovalManager()

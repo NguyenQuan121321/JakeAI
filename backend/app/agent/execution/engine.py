@@ -17,10 +17,6 @@ from app.agent.approvals.policy import ApprovalPolicy
 from app.agent.backends.base import AgentBackendInterface, AgentMessage, BackendRequest
 from app.agent.backends.jakeai import JakeAIBackend
 from app.agent.capabilities.financial_analysis import (
-    DEFAULT_OPERATING_EXPENSES,
-    DEFAULT_REVENUE,
-)
-from app.agent.capabilities.financial_analysis import (
     ebitda as compute_ebitda,
 )
 from app.agent.capabilities.financial_analysis import (
@@ -1064,18 +1060,35 @@ class ExecutionEngine:
             if len(user_figs) >= 2:
                 rev = user_figs[0]
                 exp = user_figs[1]
-            elif len(user_figs) == 1:
-                rev = user_figs[0]
-                exp = DEFAULT_OPERATING_EXPENSES
             else:
-                rev = DEFAULT_REVENUE
-                exp = DEFAULT_OPERATING_EXPENSES
-                # Inspect previous banking outputs if present
+                prior_rev: float | None = None
+                prior_exp: float | None = None
                 for prev_out in accumulated_outputs.values():
-                    if isinstance(prev_out, dict) and "ledger_balance" in prev_out:
-                        rev = float(prev_out["ledger_balance"]) * 5.0
-                        exp = rev * 0.60
+                    if (
+                        isinstance(prev_out, dict)
+                        and isinstance(prev_out.get("revenue"), (int, float))
+                        and isinstance(prev_out.get("operating_expenses"), (int, float))
+                    ):
+                        prior_rev = float(prev_out["revenue"])
+                        prior_exp = float(prev_out["operating_expenses"])
                         break
+                if prior_rev is None or prior_exp is None:
+                    res = StepResult(
+                        step_id=step.step_id,
+                        status=StepStatus.COMPLETED,
+                        output={
+                            "status": "insufficient_data",
+                            "message": "Explicit revenue and operating expense figures are required for financial analysis.",
+                            "tenant_id": task_spec.tenant_id,
+                        },
+                        agent_id=agent_sel.agent_id,
+                        model_used=selected_model,
+                        provider_used=selected_provider,
+                        execution_time_ms=(time.time() - step_start) * 1000,
+                    )
+                    return step, res, events
+                rev = prior_rev
+                exp = prior_exp
 
             operating_income = round(compute_operating_income(rev, exp), 2)
             margin = compute_operating_margin_pct(operating_income, rev)

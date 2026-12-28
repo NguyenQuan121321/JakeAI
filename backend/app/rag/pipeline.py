@@ -16,16 +16,12 @@ Implements the complete lifecycle mandated by 04_RAG.md:
 from __future__ import annotations
 
 import logging
-import re
 import time
 from typing import Any
 
-from app.core.config import get_settings
 from app.rag.citations import CitationGenerator
 from app.rag.context_selector import ContextSelector, get_context_selector
 from app.rag.grounding import (
-    METRIC_REGEX,
-    STOPWORDS,
     GroundingVerifier,
     get_grounding_verifier,
     is_epistemic_abstention,
@@ -313,56 +309,19 @@ class RAGPipeline:
             )
 
         if not raw_answer:
-            settings = get_settings()
-            env = settings.ENVIRONMENT.lower()
-            if env == "production":
-                # In production, missing LLM output is an explicit provider failure
-                elapsed = round((time.time() - start_time) * 1000, 2)
-                return RAGGenerationResult(
-                    query=query,
-                    tenant_id=tenant_id,
-                    answer="I am unable to generate an answer at this time due to an upstream model provider failure.",
-                    citations=[],
-                    context_selection=context_res,
-                    latency_ms=elapsed,
-                    status="ABSTAINED",
-                    abstention_reason=AbstentionReason.PROVIDER_FAILURE,
-                    correlation_id=correlation_id,
-                )
-
-            # In dev/test: perform deterministic grounded synthesis only if evidence is relevant
-            top_chunk = context_res.selected_chunks[0]
-            query_terms = {
-                w.lower()
-                for w in re.findall(r"\b[a-zA-Z0-9_\-\$]{3,}\b", query)
-                if w.lower() not in STOPWORDS and not w.isdigit()
-            }
-            chunk_terms = {
-                w.lower()
-                for w in re.findall(r"\b[a-zA-Z0-9_\-\$]{3,}\b", top_chunk.content)
-                if w.lower() not in STOPWORDS and not w.isdigit()
-            }
-            query_nums = set(METRIC_REGEX.findall(query))
-            chunk_nums = set(METRIC_REGEX.findall(top_chunk.content))
-
-            # Never echo irrelevant chunks on LLM absence
-            if not query_terms.intersection(
-                chunk_terms
-            ) and not query_nums.intersection(chunk_nums):
-                elapsed = round((time.time() - start_time) * 1000, 2)
-                return RAGGenerationResult(
-                    query=query,
-                    tenant_id=tenant_id,
-                    answer="I cannot answer this question because no relevant evidence was found.",
-                    citations=[],
-                    context_selection=context_res,
-                    latency_ms=elapsed,
-                    status="ABSTAINED",
-                    abstention_reason=AbstentionReason.NO_RELEVANT_EVIDENCE,
-                    correlation_id=correlation_id,
-                )
-
-            raw_answer = f"Based on verified records ({top_chunk.source}): {top_chunk.content.strip()}"
+            # Missing LLM output is always an explicit provider failure.
+            elapsed = round((time.time() - start_time) * 1000, 2)
+            return RAGGenerationResult(
+                query=query,
+                tenant_id=tenant_id,
+                answer="I am unable to generate an answer at this time due to an upstream model provider failure.",
+                citations=[],
+                context_selection=context_res,
+                latency_ms=elapsed,
+                status="ABSTAINED",
+                abstention_reason=AbstentionReason.PROVIDER_FAILURE,
+                correlation_id=correlation_id,
+            )
 
         # Step 9b: Grounding and Entailment Verification
         verification = self.grounding_verifier.verify(

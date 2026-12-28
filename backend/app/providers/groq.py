@@ -49,6 +49,23 @@ class GroqAdapter(LLMProvider):
     """Production adapter for Groq LPU models (Llama 3, Mixtral)."""
 
     provider_name: str = "groq"
+    _ALLOWED_EXTRA_PARAMS: frozenset[str] = frozenset(
+        {
+            "top_p",
+            "n",
+            "stop",
+            "presence_penalty",
+            "frequency_penalty",
+            "user",
+            "seed",
+            "tool_choice",
+            "parallel_tool_calls",
+            "stream_options",
+            "max_completion_tokens",
+            "reasoning_format",
+            "service_tier",
+        }
+    )
 
     def capabilities(self, model: str) -> ModelCapabilities:
         return ModelCapabilityCatalog.get(model, provider=self.provider_name)
@@ -123,7 +140,9 @@ class GroqAdapter(LLMProvider):
             else:
                 payload["response_format"] = request.response_format
         if request.extra_params:
-            payload.update(request.extra_params)
+            for k, v in request.extra_params.items():
+                if k in self._ALLOWED_EXTRA_PARAMS:
+                    payload[k] = v
 
         return headers, payload
 

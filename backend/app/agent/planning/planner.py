@@ -13,10 +13,6 @@ from app.agent.backends.base import (
     BackendRequest,
 )
 from app.agent.capabilities.financial_analysis import (
-    DEFAULT_OPERATING_EXPENSES,
-    DEFAULT_REVENUE,
-)
-from app.agent.capabilities.financial_analysis import (
     ebitda as compute_ebitda,
 )
 from app.agent.capabilities.financial_analysis import (
@@ -51,10 +47,6 @@ if TYPE_CHECKING:
     from app.agent.tools.base import ToolMetadata
 
 logger = logging.getLogger(__name__)
-
-# Degraded-fallback calculator input for the canonical financial defaults;
-# derived from the capability authority, not re-declared (R-ARCH-02).
-_DEGRADED_CALC_EXPRESSION = f"{DEFAULT_REVENUE:.0f} - {DEFAULT_OPERATING_EXPENSES:.0f}"
 
 # Planner-local plan-shaping heuristics (capability classification itself comes
 # from the canonical app.agent.registry.capability_patterns authority).
@@ -974,11 +966,27 @@ class BoundedPlanner:
                 tool_args = getattr(current_step, "tool_args", None) or {}
                 if not tool_args:
                     if req_tool == "calculator":
-                        tool_args = {"expression": _DEGRADED_CALC_EXPRESSION}
+                        from app.agent.capabilities.financial_analysis import (
+                            extract_financial_figures,
+                        )
+
+                        step_figs = extract_financial_figures(goal)
+                        if len(step_figs) >= 2:
+                            tool_args = {
+                                "expression": f"{step_figs[0]:.0f} - {step_figs[1]:.0f}"
+                            }
+                        else:
+                            return NextAction(
+                                action_type=NextActionType.FINISH,
+                                final_output=(
+                                    "Explicit revenue and operating expense figures are required "
+                                    "to perform financial calculations."
+                                ),
+                                thought="No explicit numeric inputs supplied for calculator step.",
+                                selected_model="degraded_fallback",
+                            )
                     elif req_tool in ("terminal_exec", "mock_dangerous_shell"):
                         tool_args = {"command": "system maintenance audit"}
-                    # get_account_balance intentionally gets no account_id here:
-                    # the FinnApiGo tool owns the canonical tenant account default.
                 return NextAction(
                     action_type=NextActionType.TOOL_CALL,
                     tool_name=req_tool,
@@ -1014,18 +1022,28 @@ class BoundedPlanner:
                 )
 
                 figs = extract_financial_figures(goal)
-                rev_num = figs[0] if len(figs) > 0 else DEFAULT_REVENUE
-                exp_num = figs[1] if len(figs) > 1 else DEFAULT_OPERATING_EXPENSES
-                calc_expr = f"{rev_num:.0f} - {exp_num:.0f}"
+                if len(figs) >= 2:
+                    rev_num = figs[0]
+                    exp_num = figs[1]
+                    calc_expr = f"{rev_num:.0f} - {exp_num:.0f}"
+                    return NextAction(
+                        action_type=NextActionType.TOOL_CALL,
+                        tool_name="calculator",
+                        tool_args={"expression": calc_expr},
+                        thought=(
+                            "Calculating operating income from revenue "
+                            f"(${rev_num:,.0f}) and operating expenses "
+                            f"(${exp_num:,.0f})."
+                        ),
+                        selected_model="degraded_fallback",
+                    )
                 return NextAction(
-                    action_type=NextActionType.TOOL_CALL,
-                    tool_name="calculator",
-                    tool_args={"expression": calc_expr},
-                    thought=(
-                        "Calculating operating income from revenue "
-                        f"(${rev_num:,.0f}) and operating expenses "
-                        f"(${exp_num:,.0f})."
+                    action_type=NextActionType.FINISH,
+                    final_output=(
+                        "Explicit revenue and operating expense figures are required "
+                        "to perform financial analysis."
                     ),
+                    thought="Insufficient explicit figures provided for financial analysis.",
                     selected_model="degraded_fallback",
                 )
 
@@ -1044,8 +1062,18 @@ class BoundedPlanner:
             )
 
             figs = extract_financial_figures(goal)
-            rev_num = figs[0] if len(figs) > 0 else DEFAULT_REVENUE
-            exp_num = figs[1] if len(figs) > 1 else DEFAULT_OPERATING_EXPENSES
+            if len(figs) < 2:
+                return NextAction(
+                    action_type=NextActionType.FINISH,
+                    final_output=(
+                        "Explicit revenue and operating expense figures are required "
+                        "to generate a financial analysis report."
+                    ),
+                    thought="Insufficient explicit figures provided for financial report.",
+                    selected_model="degraded_fallback",
+                )
+            rev_num = figs[0]
+            exp_num = figs[1]
 
             default_income = compute_operating_income(rev_num, exp_num)
             default_margin = compute_operating_margin_pct(default_income, rev_num)

@@ -12,12 +12,13 @@ from app.agent.approvals.models import ApprovalDecision, ApprovalRequest
 from app.agent.runtime.manager import get_agent_manager
 from app.agent.state.models import RunState, TaskState
 from app.agent.telemetry import AgentMetricsSnapshot, agent_telemetry
+from app.core.rate_limiter import rate_limit_dependency
 from app.core.security import get_current_tenant
 
 if TYPE_CHECKING:
     from app.core.context import TenantContext
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(rate_limit_dependency)])
 
 
 class CreateTaskRequest(BaseModel):

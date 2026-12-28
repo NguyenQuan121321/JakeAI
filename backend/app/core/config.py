@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     VERSION: str = "0.1.0"
     DESCRIPTION: str = (
         "Enterprise-grade embedded AI platform integrating with FinnApiGo "
-        "as upstream Identity, Authorization, and Business Core."
+        "as upstream Identity and Access Management (IAM) service."
     )
     API_V1_STR: str = "/api/v1"
     ENVIRONMENT: str = "development"
@@ -33,7 +33,6 @@ class Settings(BaseSettings):
     ]
 
     # FinnApiGo JWT & Identity Provider Integration
-    FINNAPIGO_JWKS_URL: str = "http://localhost:8080/.well-known/jwks.json"
     JWT_ALGORITHM: str = "HS256"
     JWT_SECRET_KEY: str = Field(default="", repr=False, exclude=True)
     JWT_SECRET_PREVIOUS: str | None = Field(default=None, repr=False, exclude=True)
@@ -41,12 +40,12 @@ class Settings(BaseSettings):
     JWT_ISSUER: str = "finnapigo"
     JWT_KEY_ID: str = ""
     JWT_PREVIOUS_KEY_ID: str = ""
-    JWT_PREVIOUS_LAST_ISSUED_AT: int | None = None
+    JWT_PREVIOUS_LAST_ISSUED_AT: str | None = None
     IDENTITY_STATE_URL: str = ""
     IDENTITY_STATE_KEY_ID: str = ""
     IDENTITY_STATE_SECRET: str = Field(default="", repr=False, exclude=True)
     IDENTITY_STATE_CA_FILE: str = ""
-    IDENTITY_STATE_TIMEOUT_SECONDS: float = Field(default=3.0, gt=0, le=5)
+    IDENTITY_STATE_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0, le=30.0)
     IDENTITY_STATE_CONCURRENCY: int = Field(default=16, ge=1, le=64)
     OPERATOR_METRICS_SECRET: str = Field(default="", repr=False, exclude=True)
 
@@ -67,6 +66,9 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
     OPENAI_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
     ANTHROPIC_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
+    GROQ_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
+    DEEPSEEK_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
+    OPENROUTER_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
 
     # Tier 5: Provider Prompt Caching Feature Flag
     PROVIDER_PROMPT_CACHE_ENABLED: bool = True

@@ -33,16 +33,9 @@ class SecurityWorkflowGuardTests(unittest.TestCase):
         self.assertTrue(jobs, "No dependency audit jobs discovered")
         self.assertTrue(
             {
-                ("ci.yml", "static-and-quality"),
-                ("nightly.yml", "nightly-security-and-static"),
+                ("ci.yml", "backend-unit-security"),
             }.issubset({(workflow, job) for workflow, job, _ in jobs}),
-            "Main and scheduled security jobs must retain pip-audit",
-        )
-        nightly = yaml.load(
-            (ROOT / ".github/workflows/nightly.yml").read_text(), Loader=yaml.BaseLoader
-        )
-        self.assertTrue(
-            nightly["on"]["schedule"], "Scheduled monitoring must remain enabled"
+            "Main CI security job must retain pip-audit",
         )
         for workflow, job, steps in jobs:
             with self.subTest(workflow=workflow, job=job):

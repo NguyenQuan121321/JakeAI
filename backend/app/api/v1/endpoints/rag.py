@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 
 from app.core.context import TenantContext
+from app.core.rate_limiter import rate_limit_dependency
 from app.core.security import get_current_tenant
 from app.rag.context_selector import get_context_selector
 from app.rag.ingestion import (
@@ -11,7 +12,7 @@ from app.rag.ingestion import (
     DocumentIngestResponse,
     default_ingestion_pipeline,
 )
-from app.rag.models import Citation, DocumentChunk
+from app.rag.models import AbstentionReason, Citation, DocumentChunk
 from app.rag.parsers import UnsupportedDocumentTypeError
 from app.rag.pipeline import default_rag_pipeline
 from app.rag.retriever import default_hybrid_retriever
@@ -21,7 +22,7 @@ from app.rag.tasks import (
     get_task_manager,
 )
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(rate_limit_dependency)])
 
 
 class RAGQueryRequest(BaseModel):
@@ -266,6 +267,11 @@ async def generate_rag_answer(
         top_k=request.top_k,
         model=request.model,
     )
+    if gen_result.abstention_reason == AbstentionReason.PROVIDER_FAILURE:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Upstream LLM provider is unavailable for RAG generation.",
+        )
     return RAGGenerateResponse(
         query=gen_result.query,
         tenant_id=gen_result.tenant_id,

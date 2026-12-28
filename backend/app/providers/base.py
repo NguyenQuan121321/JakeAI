@@ -186,6 +186,11 @@ class ProviderRequest(BaseModel):
     extra_params: dict[str, Any] | None = Field(
         default=None, description="Provider-specific payload overrides"
     )
+    prompt_cache_enabled: bool | None = Field(
+        default=None,
+        exclude=True,
+        description="Internal prompt caching control flag (never serialized to vendor payload)",
+    )
     correlation_id: str | None = Field(
         default=None, description="Request correlation identifier (TASK OPS-04)"
     )

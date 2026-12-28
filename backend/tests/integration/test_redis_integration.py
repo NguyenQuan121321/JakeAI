@@ -146,6 +146,9 @@ class TestRedisIntegrationAuthorities:
 
     async def test_token_bucket_rate_limiter_lua(self) -> None:
         """Authority 3: TokenBucketRateLimiter Lua script atomicity."""
+        from app.core.rate_limiter import _RATELIMIT_LUA_SCRIPT
+
+        assert "#" not in _RATELIMIT_LUA_SCRIPT
         limiter = TokenBucketRateLimiter(rate_per_minute=60, burst=5)
         tenant = f"tenant-rl-{uuid.uuid4().hex[:8]}"
         client_ip = "192.168.1.50"
@@ -154,6 +157,8 @@ class TestRedisIntegrationAuthorities:
         for _ in range(5):
             allowed, _, _ = await limiter.check(tenant_id=tenant, client_ip=client_ip)
             assert allowed is True
+            if REDIS_AVAILABLE:
+                assert limiter.last_backend == "redis"
 
         # 6th token must be denied under bursting limit
         allowed, _, retry_after = await limiter.check(
@@ -161,6 +166,8 @@ class TestRedisIntegrationAuthorities:
         )
         assert allowed is False
         assert retry_after >= 0.0
+        if REDIS_AVAILABLE:
+            assert limiter.last_backend == "redis"
 
     async def test_finops_budget_atomic_reservation_and_finalization(self) -> None:
         """Authority 4: FinOpsBudgetManager atomic Lua reservation and settlement."""

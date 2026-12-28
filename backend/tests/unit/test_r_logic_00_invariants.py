@@ -1390,10 +1390,18 @@ async def test_inv_e3_rag_answers_never_leak_foreign_tenant_evidence() -> None:
     assert marker not in foreign.answer, "Foreign tenant evidence leaked into answer"
     assert all(c.tenant_id == tenant_b for c in foreign.citations)
 
-    own = await pipeline.generate_grounded_answer(
-        query="What does the Zephyrion-Quantum-Project use?",
-        tenant_id=tenant_a,
-    )
+    from unittest.mock import AsyncMock, patch
+
+    with patch(
+        "app.rag.pipeline.call_upstream_llm",
+        new=AsyncMock(
+            return_value=f"The {marker} uses titanium alloy chambers rated at 4000 psi."
+        ),
+    ):
+        own = await pipeline.generate_grounded_answer(
+            query="What does the Zephyrion-Quantum-Project use?",
+            tenant_id=tenant_a,
+        )
     assert own.status == "SUCCESS"
     assert marker in own.answer or own.citations, (
         "Owner tenant should retrieve its own evidence"

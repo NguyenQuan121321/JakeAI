@@ -190,7 +190,7 @@ async def test_stream_multi_agent_workflow() -> None:
 
     events: list[dict] = []
     async for event in stream_multi_agent_workflow(
-        prompt="Check balance and revenue $5000",
+        prompt="Calculate margin for revenue $50000 and expenses $30000",
         context=context,
         conversation_id="conv-stream-01",
     ):
@@ -263,7 +263,8 @@ async def test_branch_supervisor_to_finnapigo_tool() -> None:
         "list_transactions",
         "get_account_balance",
     )
-    assert final_state["verification_verdict"] == "PASS"
+    assert final_state["tool_calls"][0]["status"] in ("BLOCKED", "ERROR")
+    assert "output" not in final_state["tool_calls"][0]
     assert "final_response" in final_state
     assert final_state["workflow_phase"] == "completed"
 

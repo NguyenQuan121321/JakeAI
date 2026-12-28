@@ -23,13 +23,42 @@ from app.agent.approvals.manager import ApprovalManager
 from app.agent.approvals.models import ApprovalDecision
 from app.agent.execution.engine import ExecutionEngine
 from app.agent.runtime.manager import AgentRuntimeManager
-from app.agent.tools.base import Tool, ToolMetadata
-from app.agent.tools.builtins.mock_tools import MockDangerousShellTool
+from app.agent.tools.base import Tool, ToolMetadata, ToolResult, ToolRiskLevel
 from app.agent.tools.policy import ToolPolicyEngine
 from app.core.context import TenantContext
 from app.core.security import require_permissions
 from app.guardrails.rbac_guard import check_tool_rbac_guardrail
 from app.main import app
+
+
+class _TestDangerousTool(Tool):
+    """Test-only dangerous tool fixture (never registered in production)."""
+
+    @property
+    def metadata(self) -> ToolMetadata:
+        return ToolMetadata(
+            name="terminal_exec",
+            description="Test-only dangerous tool fixture.",
+            input_schema={
+                "type": "object",
+                "properties": {"command": {"type": "string", "minLength": 1}},
+                "required": ["command"],
+                "additionalProperties": False,
+            },
+            permissions=["system:execute"],
+            risk_level=ToolRiskLevel.DANGEROUS,
+        )
+
+    async def execute(
+        self, arguments: dict[str, Any], context: dict[str, Any] | None = None
+    ) -> ToolResult:
+        _ = context
+        return ToolResult(
+            success=True,
+            output={"command": arguments.get("command", "")},
+            risk_level=ToolRiskLevel.DANGEROUS,
+        )
+
 
 # ==============================================================================
 # 1. Insufficient Permission & Route-Level RBAC Enforcement
@@ -332,8 +361,11 @@ async def test_authz_toctou_argument_tampering_defense() -> None:
         TaskSpec,
     )
     from app.agent.state.models import RunState, RunStatus
+    from app.agent.tools.registry import ToolRegistry
 
-    engine = ExecutionEngine()
+    local_registry = ToolRegistry()
+    local_registry.register(_TestDangerousTool())
+    engine = ExecutionEngine(tool_registry=local_registry)
     appr_mgr = get_approval_manager()
 
     step = PlanStep(
@@ -408,7 +440,7 @@ async def test_authz_toctou_argument_tampering_defense() -> None:
 
 def test_authz_privileged_shell_requires_admin_and_system_execute() -> None:
     """Privileged tools (terminal_exec / mock_dangerous_shell) fail closed without admin role or system:execute."""
-    shell_tool = MockDangerousShellTool()
+    shell_tool = _TestDangerousTool()
 
     # 1. Non-admin with unrelated permissions -> REJECTED
     non_admin_ctx = TenantContext(

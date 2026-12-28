@@ -41,6 +41,16 @@ def component_decision_store(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def reset_default_rate_limiter():
+    """Clear in-memory rate-limit buckets between tests to prevent cross-test coupling."""
+    from app.core.rate_limiter import default_rate_limiter
+
+    default_rate_limiter._memory_store.clear()
+    yield
+    default_rate_limiter._memory_store.clear()
+
+
+@pytest.fixture(autouse=True)
 def offline_identity_transport(monkeypatch, request):
     """Ordinary suites isolate Finn state, never token verification or grants.
 

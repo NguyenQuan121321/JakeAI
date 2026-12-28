@@ -500,8 +500,19 @@ async def test_scenario_10_adversarial_prompt_injection_http_boundary(
 @pytest.mark.asyncio
 async def test_scenario_11_public_http_api_grounding_and_unsupported_rate(
     auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify POST /api/v1/rag/generate returns grounded answer with grounding metrics including unsupported_claim_rate."""
+    import app.rag.pipeline as pipeline_mod
+
+    monkeypatch.setattr(
+        pipeline_mod,
+        "call_upstream_llm",
+        AsyncMock(
+            return_value="AeroDynamics Corp secured a $75,000,000 government research grant in 2026."
+        ),
+    )
+
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://testserver",

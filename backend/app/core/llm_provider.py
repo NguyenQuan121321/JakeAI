@@ -136,11 +136,7 @@ async def call_upstream_llm_detailed(
         api_key=explicit_key,
         response_format=response_format,
         correlation_id=correlation_id,
-        extra_params={
-            "prompt_cache_enabled": getattr(
-                settings, "PROVIDER_PROMPT_CACHE_ENABLED", True
-            )
-        },
+        prompt_cache_enabled=getattr(settings, "PROVIDER_PROMPT_CACHE_ENABLED", True),
     )
 
     failover_mgr = get_failover_manager()

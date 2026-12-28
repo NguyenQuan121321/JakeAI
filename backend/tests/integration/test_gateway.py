@@ -100,12 +100,17 @@ def test_verify_jwt_key_rotation_previous_secret(
 ) -> None:
     import base64
     import secrets
+    from datetime import UTC, datetime
 
     settings = get_settings()
     old = base64.b64encode(secrets.token_bytes(32)).decode()
     monkeypatch.setattr(settings, "JWT_SECRET_PREVIOUS", old)
     monkeypatch.setattr(settings, "JWT_PREVIOUS_KEY_ID", "previous-explicit")
-    monkeypatch.setattr(settings, "JWT_PREVIOUS_LAST_ISSUED_AT", int(time.time()))
+    monkeypatch.setattr(
+        settings,
+        "JWT_PREVIOUS_LAST_ISSUED_AT",
+        datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
     from tests.fixtures.auth import create_test_jwt as mint
 
     token = mint(sub="42", secret_key=old, headers={"kid": "previous-explicit"})

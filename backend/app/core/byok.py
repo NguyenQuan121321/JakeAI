@@ -449,7 +449,6 @@ class BYOKManager:
         lease = current_authority.get()
         if lease is not None:
             await authorize_bound_effect(tenant_id)
-            self._authorize(record, lease.claims["sub"], False)
         return protect_credential(str(record["api_key"]))
 
     async def list_keys(

@@ -156,10 +156,15 @@ async def test_payos_signature_and_webhook():
     assert sub.tier == "enterprise"
     assert sub.is_active is True
 
-    # Verify analytics telemetry
+    # Verify analytics telemetry reports honest zeros when no requests exist
     metrics = await billing_svc.get_dashboard_metrics("tenant-payos-corp")
     assert metrics.subscription_tier == "enterprise"
-    assert metrics.savings_percentage > 0
+    assert metrics.tokens_processed == 0
+    assert metrics.tokens_saved_cache == 0
+    assert metrics.savings_percentage == 0.0
+    assert metrics.prs_audited == 0
+    assert metrics.avg_ttft_ms == 0.0
+    assert metrics.model_distribution == {}
 
 
 @pytest.mark.asyncio

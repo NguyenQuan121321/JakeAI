@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import re
 
-DEFAULT_REVENUE = 1_500_000.0
-DEFAULT_OPERATING_EXPENSES = 950_000.0
 EBITDA_ADJUSTMENT_FACTOR = 1.12
 
 _FIGURE_PATTERN = re.compile(r"\$?\b(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\b")

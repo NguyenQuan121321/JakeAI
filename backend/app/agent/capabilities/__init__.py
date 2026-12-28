@@ -7,8 +7,6 @@ re-defining formulas per driver (R-ARCH-02 dependency boundaries).
 """
 
 from app.agent.capabilities.financial_analysis import (
-    DEFAULT_OPERATING_EXPENSES,
-    DEFAULT_REVENUE,
     EBITDA_ADJUSTMENT_FACTOR,
     ebitda,
     extract_financial_figures,
@@ -17,8 +15,6 @@ from app.agent.capabilities.financial_analysis import (
 )
 
 __all__ = [
-    "DEFAULT_OPERATING_EXPENSES",
-    "DEFAULT_REVENUE",
     "EBITDA_ADJUSTMENT_FACTOR",
     "ebitda",
     "extract_financial_figures",

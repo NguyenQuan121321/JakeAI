@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.core.redis_client import acquire_redis_client
+from app.core.redis_client import acquire_redis_client, is_mock_redis_client
 from app.finops.models import TenantBudget
 
 logger = logging.getLogger(__name__)
@@ -103,17 +103,23 @@ class FinOpsBudgetManager:
         self._memory_lock = threading.Lock()
         self.redis_client: Any | None = None
         self._redis_available = True
+        self._redis_retry_after: float = 0.0
+        self._redis_cooldown_seconds: float = 30.0
 
     async def _get_redis(self) -> Any | None:
-        """Lazily initialize Redis connection with fast ping check."""
+        """Lazily initialize Redis connection with bounded retry cooldown."""
         if self.redis_client is not None:
             return self.redis_client
-        if not self._redis_available:
+        now = time.monotonic()
+        if not self._redis_available and now < self._redis_retry_after:
             return None
         client = await acquire_redis_client()
         if client is None:
             self._redis_available = False
+            self._redis_retry_after = now + self._redis_cooldown_seconds
             return None
+        self._redis_available = True
+        self._redis_retry_after = 0.0
         self.redis_client = client
         return client
 
@@ -278,6 +284,12 @@ class FinOpsBudgetManager:
                 logger.warning(
                     "Redis reservation failed, falling back to memory: %s", exc
                 )
+                if not is_mock_redis_client(redis):
+                    self.redis_client = None
+                    self._redis_available = False
+                    self._redis_retry_after = (
+                        time.monotonic() + self._redis_cooldown_seconds
+                    )
                 redis = None
             else:
                 if not allowed:
@@ -378,6 +390,12 @@ class FinOpsBudgetManager:
                 return int(result[0]), float(result[1])
             except Exception as exc:
                 logger.warning("Redis finalize failed, falling back to memory: %s", exc)
+                if not is_mock_redis_client(redis):
+                    self.redis_client = None
+                    self._redis_available = False
+                    self._redis_retry_after = (
+                        time.monotonic() + self._redis_cooldown_seconds
+                    )
 
         t_key = f"{reservation.tenant_id}:{period}"
         with self._memory_lock:

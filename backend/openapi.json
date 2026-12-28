@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "JakeAI Platform",
-    "description": "Enterprise-grade embedded AI platform integrating with FinnApiGo as upstream Identity, Authorization, and Business Core.",
+    "description": "Enterprise-grade embedded AI platform integrating with FinnApiGo as upstream Identity and Access Management (IAM) service.",
     "version": "0.1.0"
   },
   "paths": {

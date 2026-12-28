@@ -47,6 +47,16 @@ class AnthropicAdapter(LLMProvider):
     """Production adapter for Anthropic Claude models."""
 
     provider_name: str = "anthropic"
+    _ALLOWED_EXTRA_PARAMS: frozenset[str] = frozenset(
+        {
+            "top_p",
+            "top_k",
+            "stop_sequences",
+            "metadata",
+            "tool_choice",
+            "thinking",
+        }
+    )
 
     def capabilities(self, model: str) -> ModelCapabilities:
         return ModelCapabilityCatalog.get(model, provider=self.provider_name)
@@ -107,11 +117,12 @@ class AnthropicAdapter(LLMProvider):
         if request.extra_headers:
             headers.update(request.extra_headers)
 
-        cache_enabled = (
-            request.extra_params.get("prompt_cache_enabled")
-            if (request.extra_params and "prompt_cache_enabled" in request.extra_params)
-            else settings.PROVIDER_PROMPT_CACHE_ENABLED
-        )
+        if request.prompt_cache_enabled is not None:
+            cache_enabled = request.prompt_cache_enabled
+        elif request.extra_params and "prompt_cache_enabled" in request.extra_params:
+            cache_enabled = bool(request.extra_params["prompt_cache_enabled"])
+        else:
+            cache_enabled = settings.PROVIDER_PROMPT_CACHE_ENABLED
         system_blocks: list[dict[str, Any]] = []
         if compiled.is_cache_eligible and cache_enabled and system_text:
             system_blocks.append(
@@ -135,7 +146,9 @@ class AnthropicAdapter(LLMProvider):
         if request.tools:
             payload["tools"] = request.tools
         if request.extra_params:
-            payload.update(request.extra_params)
+            for k, v in request.extra_params.items():
+                if k in self._ALLOWED_EXTRA_PARAMS:
+                    payload[k] = v
 
         return headers, payload
 

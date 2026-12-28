@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, SecretStr
 from app.core.byok import get_byok_manager
 from app.core.byok_storage import BYOKError
 from app.core.context import TenantContext
+from app.core.rate_limiter import rate_limit_dependency
 from app.core.security import get_current_tenant
 
 
@@ -36,7 +37,10 @@ class BYOKRoute(APIRoute):
         return handle
 
 
-router = APIRouter(route_class=BYOKRoute)
+router = APIRouter(
+    route_class=BYOKRoute,
+    dependencies=[Depends(rate_limit_dependency)],
+)
 
 
 def _permission(required: str) -> Callable[..., Coroutine[Any, Any, TenantContext]]:
@@ -63,7 +67,7 @@ write_policy = _permission("byok:write")
 def _actor(context: TenantContext) -> dict[str, Any]:
     return {
         "actor_id": context.user_id,
-        "delegated_admin": "tenant_admin" in context.roles,
+        "delegated_admin": "byok:write" in context.permissions,
     }
 
 

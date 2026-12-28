@@ -205,7 +205,7 @@ class PayOSBillingService:
         )
 
     async def get_dashboard_metrics(self, tenant_id: str) -> AnalyticsDashboard:
-        """Compute real-time operational metrics for dashboard."""
+        """Compute truthful operational metrics from real FinOps records only."""
         finops_svc = get_finops_service()
         summary = await finops_svc.get_summary(tenant_id)
 
@@ -218,31 +218,45 @@ class PayOSBillingService:
             savings_pct = summary.overall_savings_percentage
             prov_cached = summary.total_cached_tokens
             prov_saved_usd = summary.savings_attribution.provider_cache_usd
-            prov_hit_rate = (
-                round((summary.reconciled_requests / summary.total_requests * 100.0), 1)
-                if summary.total_requests > 0
-                else 0.0
+            prov_hit_rate = round(
+                (summary.reconciled_requests / summary.total_requests * 100.0), 1
+            )
+            txs = finops_svc.get_transactions(tenant_id=tenant_id, limit=500)
+            provider_counts: dict[str, int] = {}
+            for tx in txs:
+                key = tx.provider or "unknown"
+                provider_counts[key] = provider_counts.get(key, 0) + 1
+            total_tx = sum(provider_counts.values())
+            model_distribution = (
+                {
+                    prov: round((count / total_tx) * 100.0, 2)
+                    for prov, count in sorted(provider_counts.items())
+                }
+                if total_tx > 0
+                else {}
+            )
+            latencies = [
+                float(tx.metadata["latency_ms"])
+                for tx in txs
+                if isinstance(tx.metadata, dict)
+                and isinstance(tx.metadata.get("latency_ms"), (int, float))
+            ]
+            avg_ttft_ms = (
+                round(sum(latencies) / len(latencies), 2) if latencies else 0.0
             )
         else:
-            quota_mgr = get_quota_manager()
-            tokens_used = await quota_mgr.get_tokens_used(tenant_id)
-            # Estimate cache savings ratio: typically 35-45% of total query tokens
-            tokens_saved = int(tokens_used * 0.42) if tokens_used > 0 else 12500
-            total_tokens = tokens_used + tokens_saved
-            cost_savings = round(
-                (tokens_saved / 1_000_000) * 2.50, 4
-            )  # $2.50/M token avg
-            savings_pct = (
-                round((tokens_saved / total_tokens * 100), 1)
-                if total_tokens > 0
-                else 42.0
-            )
+            total_tokens = 0
+            tokens_saved = 0
+            cost_savings = 0.0
+            savings_pct = 0.0
             prov_cached = 0
             prov_saved_usd = 0.0
             prov_hit_rate = 0.0
+            model_distribution = {}
+            avg_ttft_ms = 0.0
 
         sub_info = self.get_subscription(tenant_id)
-        prs_count = self._prs_audited_count.get(tenant_id, 8)
+        prs_count = self._prs_audited_count.get(tenant_id, 0)
 
         return AnalyticsDashboard(
             tenant_id=tenant_id,
@@ -251,12 +265,8 @@ class PayOSBillingService:
             cost_savings_usd=cost_savings,
             savings_percentage=savings_pct,
             prs_audited=prs_count,
-            avg_ttft_ms=38.6,
-            model_distribution={
-                "google-gemini": 62.5,
-                "openai": 27.5,
-                "openrouter": 10.0,
-            },
+            avg_ttft_ms=avg_ttft_ms,
+            model_distribution=model_distribution,
             subscription_tier=sub_info.tier,
             tokens_saved_provider_cache=prov_cached,
             provider_cache_savings_usd=prov_saved_usd,

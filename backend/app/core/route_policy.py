@@ -176,10 +176,6 @@ class AuthorizationMiddleware:
             if not context.has_all_permissions(list(rule)):
                 raise HTTPException(403, "Insufficient permissions")
             request.state.authority_lease.operation_permissions = rule
-            if "finops:write" in rule and "tenant_admin" not in context.roles:
-                raise HTTPException(
-                    403, "Delegated tenant budget administrator required"
-                )
             if route_path.startswith(get_settings().API_V1_STR + "/agent/tasks/"):
                 from app.agent.runtime.manager import get_agent_manager
 

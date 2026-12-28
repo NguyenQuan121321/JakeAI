@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.core.context import TenantContext
+from app.core.rate_limiter import rate_limit_dependency
 from app.core.security import get_current_tenant
 from app.core.sse import streaming_sse_headers
 from app.services.ai_gateway import (
@@ -45,6 +46,7 @@ class ModelListResponse(BaseModel):
 @router.post(
     "/chat/completions",
     response_model=GatewayChatResponse,
+    dependencies=[Depends(rate_limit_dependency)],
     responses={
         200: {
             "content": {

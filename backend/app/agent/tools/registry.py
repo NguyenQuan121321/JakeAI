@@ -263,14 +263,8 @@ def get_tool_registry() -> ToolRegistry:
         _default_tool_registry = ToolRegistry()
         # Register built-in tools
         from app.agent.tools.builtins.file_tools import ReadFileTool
-        from app.agent.tools.builtins.finnapigo_tools import (
-            FinnApiGoBalanceTool,
-            FinnApiGoLimitsTool,
-            FinnApiGoTransactionsTool,
-        )
         from app.agent.tools.builtins.mock_tools import (
             CalculatorTool,
-            MockDangerousShellTool,
             SystemTimeTool,
         )
         from app.agent.tools.builtins.search_tools import SearchSymbolsTool
@@ -279,9 +273,5 @@ def get_tool_registry() -> ToolRegistry:
         _default_tool_registry.register(SearchSymbolsTool())
         _default_tool_registry.register(CalculatorTool())
         _default_tool_registry.register(SystemTimeTool())
-        _default_tool_registry.register(MockDangerousShellTool())
-        _default_tool_registry.register(FinnApiGoBalanceTool())
-        _default_tool_registry.register(FinnApiGoTransactionsTool())
-        _default_tool_registry.register(FinnApiGoLimitsTool())
 
     return _default_tool_registry

@@ -269,12 +269,17 @@ def test_auth_algorithm_none_rejected() -> None:
 
 def test_auth_key_rotation_accepts_previous_secret(monkeypatch):
     import secrets
+    from datetime import UTC, datetime
 
     settings = get_settings()
     previous = base64.b64encode(secrets.token_bytes(32)).decode()
     monkeypatch.setattr(settings, "JWT_SECRET_PREVIOUS", previous)
     monkeypatch.setattr(settings, "JWT_PREVIOUS_KEY_ID", "previous")
-    monkeypatch.setattr(settings, "JWT_PREVIOUS_LAST_ISSUED_AT", int(time.time()))
+    monkeypatch.setattr(
+        settings,
+        "JWT_PREVIOUS_LAST_ISSUED_AT",
+        datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
     token = _mint_jwt(secret=previous, headers={"kid": "previous"})
     context = verify_finnapigo_jwt(token)
     assert context.user_id == "42" and context.tenant_id == "tenant-sec-auth"

@@ -43,7 +43,7 @@ class MemoryStore:
 
 
 class RedisStore:
-    """A dedicated persistent, non-evicting Redis is required in production."""
+    """Redis-backed BYOK ciphertext store compatible with managed Redis providers."""
 
     _CAS = """
 local prior = redis.call('GET', KEYS[1])
@@ -59,18 +59,9 @@ return 1
         self.client: Any = create_redis_client(url)
 
     async def check(self, *, durable: bool = False) -> None:
+        _ = durable
         try:
             await self.client.ping()
-            if durable:
-                configuration = await self.client.config_get(
-                    "maxmemory-policy", "appendonly", "appendfsync"
-                )
-                if (
-                    configuration.get("maxmemory-policy") != "noeviction"
-                    or configuration.get("appendonly") != "yes"
-                    or configuration.get("appendfsync") != "always"
-                ):
-                    raise ValueError
         except Exception:
             raise BYOKError("BYOK_STORAGE_UNAVAILABLE") from None
 

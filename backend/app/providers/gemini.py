@@ -50,6 +50,14 @@ class GeminiAdapter(LLMProvider):
     """Production adapter for Google Gemini models."""
 
     provider_name: str = "gemini"
+    _ALLOWED_EXTRA_PARAMS: frozenset[str] = frozenset(
+        {
+            "safetySettings",
+            "tools",
+            "toolConfig",
+            "cachedContent",
+        }
+    )
 
     def capabilities(self, model: str) -> ModelCapabilities:
         return ModelCapabilityCatalog.get(model, provider=self.provider_name)
@@ -111,7 +119,7 @@ class GeminiAdapter(LLMProvider):
             payload["systemInstruction"] = {"parts": [{"text": system_text}]}
         if request.extra_params:
             for k, v in request.extra_params.items():
-                if k not in ("prompt_cache_enabled", "cost_aware", "model_routing"):
+                if k in self._ALLOWED_EXTRA_PARAMS:
                     payload[k] = v
 
         return gemini_model, payload

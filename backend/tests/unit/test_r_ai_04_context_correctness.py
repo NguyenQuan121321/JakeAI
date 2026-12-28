@@ -822,8 +822,19 @@ async def test_scenario_18_rag_pipeline_end_to_end_context_envelope() -> None:
 @pytest.mark.asyncio
 async def test_scenario_19_public_http_rag_generate_endpoint_context_correctness(
     auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify /api/v1/rag/generate returns envelope_tokens and zero leaked scores over real HTTP boundary."""
+    import app.rag.pipeline as pipeline_mod
+
+    monkeypatch.setattr(
+        pipeline_mod,
+        "call_upstream_llm",
+        AsyncMock(
+            return_value="Operating cash flow was $48,000,000 for the third quarter of 2023."
+        ),
+    )
+
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://testserver",

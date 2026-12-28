@@ -51,6 +51,67 @@ from app.guardrails.rbac_guard import check_tool_rbac_guardrail
 from app.main import app
 
 
+class _TestListTransactionsTool(Tool):
+    @property
+    def metadata(self) -> ToolMetadata:
+        return ToolMetadata(
+            name="list_transactions",
+            description="Test-only schema fixture.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "default": 10, "minimum": 1}
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+            permissions=["finnapigo:read"],
+            risk_level=ToolRiskLevel.READ_ONLY,
+        )
+
+    async def execute(
+        self, arguments: dict[str, Any], context: dict[str, Any] | None = None
+    ) -> ToolResult:
+        _ = (arguments, context)
+        return ToolResult(success=True, output={"total_count": 0})
+
+
+class _TestDangerousTool(Tool):
+    @property
+    def metadata(self) -> ToolMetadata:
+        return ToolMetadata(
+            name="terminal_exec",
+            description="Test-only dangerous tool fixture.",
+            input_schema={
+                "type": "object",
+                "properties": {"command": {"type": "string", "minLength": 1}},
+                "required": ["command"],
+                "additionalProperties": False,
+            },
+            permissions=["system:execute"],
+            risk_level=ToolRiskLevel.DANGEROUS,
+        )
+
+    async def execute(
+        self, arguments: dict[str, Any], context: dict[str, Any] | None = None
+    ) -> ToolResult:
+        _ = context
+        return ToolResult(
+            success=True,
+            output={"command": arguments.get("command", "")},
+            risk_level=ToolRiskLevel.DANGEROUS,
+        )
+
+
+def _local_test_registry() -> ToolRegistry:
+    reg = ToolRegistry()
+    for tool in get_tool_registry()._tools.values():
+        reg.register(tool)
+    reg.register(_TestListTransactionsTool())
+    reg.register(_TestDangerousTool())
+    return reg
+
+
 @pytest.fixture
 def auth_headers() -> dict[str, str]:
     from tests.fixtures.auth import FULL_TEST_PERMISSIONS, create_test_jwt
@@ -148,7 +209,7 @@ async def test_scenario_02_pre_set_state_tool_and_arguments_preservation() -> No
     res = await finnapigo_tool_node(state_override)
     last_call = res["tool_calls"][-1]
     assert last_call.get("tool_name") == "list_transactions"
-    assert last_call.get("output", {}).get("total_count") is not None
+    assert last_call.get("status") == "ERROR"
 
 
 # ===========================================================================
@@ -192,7 +253,7 @@ async def test_scenario_03_ambiguous_request_resolution() -> None:
 
 def test_scenario_04_schema_validation_missing_required_arguments() -> None:
     """ToolRegistry rejects tool invocations missing required parameters with clear errors."""
-    reg = get_tool_registry()
+    reg = _local_test_registry()
 
     # read_file requires 'path'
     valid, err = reg.validate("read_file", {})
@@ -221,7 +282,7 @@ def test_scenario_04_schema_validation_missing_required_arguments() -> None:
 @pytest.mark.asyncio
 async def test_scenario_05_schema_validation_wrong_argument_types() -> None:
     """ToolRegistry rejects wrong argument types before tool execution occurs."""
-    reg = get_tool_registry()
+    reg = _local_test_registry()
     ctx = {
         "roles": ["admin"],
         "permissions": ["finnapigo:read", "agent:read_files", "files:read"],
@@ -272,7 +333,7 @@ async def test_scenario_05_schema_validation_wrong_argument_types() -> None:
 
 def test_scenario_06_schema_validation_boundary_and_numeric_constraints() -> None:
     """ToolRegistry rejects negative or zero numbers when minimum constraints are violated."""
-    reg = get_tool_registry()
+    reg = _local_test_registry()
 
     # list_transactions limit < 1
     valid, err = reg.validate("list_transactions", {"limit": 0})
@@ -301,7 +362,7 @@ def test_scenario_06_schema_validation_boundary_and_numeric_constraints() -> Non
 
 def test_scenario_07_malicious_shell_commands_policy_defense() -> None:
     """ToolPolicyEngine blocks direct and chained destructive shell commands across all tools."""
-    reg = get_tool_registry()
+    reg = _local_test_registry()
     shell_tool = reg.get("terminal_exec")
     calc_tool = reg.get("calculator")
     assert shell_tool is not None and calc_tool is not None
@@ -484,7 +545,7 @@ async def test_scenario_10_unauthorized_tools_and_rbac_boundaries() -> None:
 @pytest.mark.usefixtures("component_decision_store")
 async def test_scenario_11_approval_required_dangerous_tools_lifecycle() -> None:
     """Dangerous tools pause execution for approval, and proceed upon human authorization."""
-    engine = ExecutionEngine()
+    engine = ExecutionEngine(tool_registry=_local_test_registry())
     appr_mgr = get_approval_manager()
 
     step = PlanStep(
@@ -566,7 +627,7 @@ async def test_scenario_11_approval_required_dangerous_tools_lifecycle() -> None
 @pytest.mark.usefixtures("component_decision_store")
 async def test_scenario_12_toctou_argument_tampering_prevention() -> None:
     """Altering arguments after approval was granted triggers TOCTOU security rejection."""
-    engine = ExecutionEngine()
+    engine = ExecutionEngine(tool_registry=_local_test_registry())
     appr_mgr = get_approval_manager()
 
     step = PlanStep(
