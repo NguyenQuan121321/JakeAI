@@ -202,6 +202,32 @@ async def test_chat_stream_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify /chat/stream validates JWT, injects context, and streams SSE."""
+    from typing import Any
+
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def _fake_stream(**_kwargs: Any):
+        yield StreamChunk(
+            delta_text="Q3 EBITDA calculated.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=15,
+                output_tokens=6,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", _fake_stream
+    )
     token = create_test_jwt(
         sub="user-99",
         tenant_id="tenant-acme",
@@ -224,8 +250,9 @@ async def test_chat_stream_success(
 
     body = response.text
     assert "event: status" in body
-    assert "event: error" in body or "event: done" in body
-    assert "tenant-acme" in body
+    assert "event: token" in body
+    assert "event: done" in body
+    assert "test-conv-01" in body
 
 
 def test_exchange_obo_token() -> None:

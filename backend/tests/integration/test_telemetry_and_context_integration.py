@@ -149,7 +149,7 @@ class TestTelemetryAndContextIntegration:
             provider_req = ProviderRequest(
                 model="gpt-4o-mini",
                 prompt="Summarize portfolio performance",
-                tenant_id=exec_ctx.tenant_id,
+                tenant_id=exec_ctx.tenant_context.tenant_id,
                 correlation_id=exec_ctx.correlation_id,
             )
             assert provider_req.correlation_id == incoming_correlation_id

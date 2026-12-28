@@ -10,14 +10,14 @@ Covers:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 from fastapi import status
 
 from app.orchestrator.models import RunStatus
-from app.providers.base import ProviderCacheTelemetry, StreamChunk
+from app.providers.base import ProviderCacheTelemetry, UpstreamLLMResponse
 
 if TYPE_CHECKING:
     from httpx import AsyncClient
@@ -42,27 +42,20 @@ def generate_agent_jwt(
     )
 
 
-def _mock_finish_stream(text: str = "Task achieved successfully."):
-    async def _gen(**_kwargs: Any):
-        yield StreamChunk(
-            delta_text=text,
-            model="gemini-1.5-flash",
+def _mock_finish_response(
+    text: str = "Task achieved successfully.",
+) -> UpstreamLLMResponse:
+    return UpstreamLLMResponse(
+        text=text,
+        model="gemini-1.5-flash",
+        provider="gemini",
+        telemetry=ProviderCacheTelemetry(
             provider="gemini",
-        )
-        yield StreamChunk(
-            delta_text="",
             model="gemini-1.5-flash",
-            provider="gemini",
-            finish_reason="stop",
-            telemetry=ProviderCacheTelemetry(
-                provider="gemini",
-                model="gemini-1.5-flash",
-                uncached_input_tokens=15,
-                output_tokens=10,
-            ),
-        )
-
-    return _gen
+            uncached_input_tokens=15,
+            output_tokens=10,
+        ),
+    )
 
 
 @pytest.mark.asyncio
@@ -110,8 +103,8 @@ async def test_api_create_run_list_stream_and_cancel(async_client: AsyncClient) 
     task_id = task_res.json()["task_id"]
 
     with patch(
-        "app.orchestrator.engine.call_upstream_llm_stream_chunks",
-        side_effect=_mock_finish_stream("Completed run output."),
+        "app.orchestrator.engine.call_upstream_llm_detailed",
+        return_value=_mock_finish_response("Completed run output."),
     ):
         run_res = await async_client.post(
             f"/api/v1/agent/tasks/{task_id}/runs",
@@ -119,6 +112,7 @@ async def test_api_create_run_list_stream_and_cancel(async_client: AsyncClient) 
             headers=headers,
         )
     assert run_res.status_code == status.HTTP_201_CREATED
+    assert run_res.json()["status"] == "completed"
     run_id = run_res.json()["run_id"]
 
     res_status = await async_client.get(

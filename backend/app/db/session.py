@@ -29,6 +29,15 @@ _session_factory: async_sessionmaker[AsyncSession] | None = None
 _engine_url: str | None = None
 _engine_bound_loop: asyncio.AbstractEventLoop | None = None
 _sqlite_schema_ready: bool = False
+_sqlite_memory_lock: asyncio.Lock | None = None
+
+
+def _get_sqlite_memory_lock() -> asyncio.Lock:
+    """Return a lazily created lock bound to the active loop for in-memory SQLite."""
+    global _sqlite_memory_lock
+    if _sqlite_memory_lock is None:
+        _sqlite_memory_lock = asyncio.Lock()
+    return _sqlite_memory_lock
 
 
 def normalize_database_url(url: str) -> str:
@@ -95,7 +104,8 @@ def get_engine() -> AsyncEngine:
         _session_factory, \
         _engine_url, \
         _engine_bound_loop, \
-        _sqlite_schema_ready
+        _sqlite_schema_ready, \
+        _sqlite_memory_lock
     target_url = normalize_database_url(get_settings().DATABASE_URL)
     loop = _current_loop()
     loop_changed = (
@@ -112,6 +122,7 @@ def get_engine() -> AsyncEngine:
         _engine_url = target_url
         _engine_bound_loop = loop
         _sqlite_schema_ready = False
+        _sqlite_memory_lock = None
     return _engine
 
 
@@ -143,6 +154,19 @@ async def _ensure_sqlite_memory_schema(engine: AsyncEngine) -> None:
 async def get_db_session() -> AsyncIterator[AsyncSession]:
     """Yield an async SQLAlchemy session with commit/rollback lifecycle management."""
     engine = get_engine()
+    if _engine_url is not None and is_in_memory_sqlite(_engine_url):
+        # StaticPool shares one SQLite connection across coroutines; serialize access
+        # strictly for in-memory SQLite tests. PostgreSQL runs lock-free on asyncpg.
+        async with _get_sqlite_memory_lock():
+            await _ensure_sqlite_memory_schema(engine)
+            factory = get_session_factory()
+            async with factory() as session:
+                try:
+                    yield session
+                except Exception:
+                    await session.rollback()
+                    raise
+        return
     await _ensure_sqlite_memory_schema(engine)
     factory = get_session_factory()
     async with factory() as session:
@@ -171,13 +195,15 @@ async def close_db_engine() -> None:
         _session_factory, \
         _engine_url, \
         _engine_bound_loop, \
-        _sqlite_schema_ready
+        _sqlite_schema_ready, \
+        _sqlite_memory_lock
     engine = _engine
     _engine = None
     _session_factory = None
     _engine_url = None
     _engine_bound_loop = None
     _sqlite_schema_ready = False
+    _sqlite_memory_lock = None
     if engine is not None:
         with suppress(Exception):
             await engine.dispose()
@@ -190,9 +216,11 @@ def reset_db_engine() -> None:
         _session_factory, \
         _engine_url, \
         _engine_bound_loop, \
-        _sqlite_schema_ready
+        _sqlite_schema_ready, \
+        _sqlite_memory_lock
     _engine = None
     _session_factory = None
     _engine_url = None
     _engine_bound_loop = None
     _sqlite_schema_ready = False
+    _sqlite_memory_lock = None

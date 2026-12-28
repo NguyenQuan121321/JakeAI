@@ -34,7 +34,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.main import app
 from app.optimizer.bpe_tokenizer import (
@@ -51,13 +51,16 @@ from app.rag.pipeline import RAGPipeline
 
 
 class MemoryEntry(BaseModel):
+    entry_id: str = ""
     key: str
     value: str
+    summary: str | None = None
     tenant_id: str = ""
     scope: str = "verified"
     verified: bool = True
+    created_at: float | None = None
     expires_at: float | None = None
-    metadata: dict[str, Any] = {}
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class MemoryScope:

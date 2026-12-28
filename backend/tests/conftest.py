@@ -1,10 +1,12 @@
 """Root pytest fixtures and configuration registering shared test fixtures."""
 
+import asyncio
 import base64
 import os
 import secrets
 
 import pytest
+import pytest_asyncio
 
 # Synthetic provisioning belongs in tests, never in runtime defaults or CI credentials.
 os.environ.setdefault(
@@ -64,6 +66,19 @@ def reset_default_rate_limiter():
         finally:
             client.close()
     default_rate_limiter.last_backend = "memory"
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def cleanup_async_resources():
+    """Cancel background run tasks and close the DB engine before the loop closes."""
+    yield
+    from app.db import session as db_session
+    from app.orchestrator.run_manager import get_run_manager
+
+    await get_run_manager().shutdown_background_tasks()
+    loop = asyncio.get_running_loop()
+    if db_session._engine_bound_loop is loop:
+        await db_session.close_db_engine()
 
 
 @pytest.fixture(autouse=True)

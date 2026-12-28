@@ -117,6 +117,7 @@ class RunManager:
         self._subscribers: dict[str, list[asyncio.Queue[OrchestratorEvent | None]]] = {}
         self._cancel_flags: dict[str, asyncio.Event] = {}
         self._tasks: set[asyncio.Task[None]] = set()
+        self._run_tasks: dict[str, asyncio.Task[None]] = {}
 
     @property
     def orchestrator(self) -> Orchestrator:
@@ -360,7 +361,14 @@ class RunManager:
                 self._execute_run_to_completion(run_req, exec_ctx, run_id_str)
             )
             self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            self._run_tasks[run_id_str] = task
+
+            def _cleanup(done_task: asyncio.Task[None]) -> None:
+                self._tasks.discard(done_task)
+                if self._run_tasks.get(run_id_str) is done_task:
+                    self._run_tasks.pop(run_id_str, None)
+
+            task.add_done_callback(_cleanup)
             return _run_to_summary(run_row)
 
         await self._execute_run_to_completion(run_req, exec_ctx, run_id_str)
@@ -368,6 +376,24 @@ class RunManager:
             context.tenant_id, context.user_id, task_id_str, run_id_str
         )
         return updated or _run_to_summary(run_row)
+
+    async def shutdown_background_tasks(self) -> None:
+        """Cancel and await background run tasks bound to the current event loop."""
+        loop = asyncio.get_running_loop()
+        loop_tasks = [
+            task
+            for task in list(self._tasks)
+            if not task.done() and task.get_loop() is loop
+        ]
+        for task in loop_tasks:
+            task.cancel()
+        if loop_tasks:
+            await asyncio.gather(*loop_tasks, return_exceptions=True)
+        for task in loop_tasks:
+            self._tasks.discard(task)
+        for rid, task in list(self._run_tasks.items()):
+            if task in loop_tasks or task.done():
+                self._run_tasks.pop(rid, None)
 
     async def cancel_run(
         self,
@@ -382,6 +408,7 @@ class RunManager:
         if task_uuid is None or run_uuid is None:
             return None
 
+        should_cancel_bg = False
         async with get_db_session() as session:
             repo = AgentRunRepository(session)
             row = await repo.get_run_for_owner(
@@ -390,28 +417,28 @@ class RunManager:
             if row is None:
                 return None
             if not RunStatus(row.status).is_terminal:
-                flag = self._cancel_flags.get(run_id_str)
-                if flag is not None:
-                    flag.set()
-                new_status = (
-                    RunStatus.CANCELLED.value
-                    if row.status == RunStatus.PENDING.value
-                    else None
-                )
+                should_cancel_bg = True
                 row = (
                     await repo.update_run(
                         tenant_id,
                         run_uuid,
-                        status=new_status,
+                        status=RunStatus.CANCELLED.value,
                         cancel_requested=True,
-                        completed_at=(
-                            datetime.now(UTC) if new_status is not None else None
-                        ),
+                        completed_at=datetime.now(UTC),
                     )
                     or row
                 )
             steps = await repo.list_steps(tenant_id, run_id=run_uuid)
-        return _run_to_summary(row, steps)
+            summary = _run_to_summary(row, steps)
+
+        if should_cancel_bg:
+            flag = self._cancel_flags.get(run_id_str)
+            if flag is not None:
+                flag.set()
+            bg_task = self._run_tasks.get(run_id_str)
+            if bg_task is not None and not bg_task.done():
+                bg_task.cancel()
+        return summary
 
     def _replay_terminal_events(self, run: RunSummary) -> list[OrchestratorEvent]:
         events: list[OrchestratorEvent] = []

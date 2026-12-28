@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from app.db.models import AgentRunModel, AgentRunStepModel
 
@@ -207,29 +207,50 @@ class AgentRunRepository:
         cancel_requested: bool | None = None,
         completed_at: datetime | None = None,
     ) -> AgentRunModel | None:
-        """Update an existing tenant-scoped agent run."""
-        row = await self.get_run(tenant_id, run_id)
-        if row is None:
-            return None
+        """Atomically update an existing tenant-scoped agent run."""
+        if not tenant_id:
+            raise ValueError("tenant_id is required")
+        values: dict[str, Any] = {}
         if status is not None:
-            row.status = status
+            values["status"] = status
         if final_output is not None:
-            row.final_output = final_output
+            values["final_output"] = final_output
         if input_tokens is not None:
-            row.input_tokens = max(0, int(input_tokens))
+            values["input_tokens"] = max(0, int(input_tokens))
         if output_tokens is not None:
-            row.output_tokens = max(0, int(output_tokens))
+            values["output_tokens"] = max(0, int(output_tokens))
         if cost_usd is not None:
-            row.cost_usd = max(Decimal("0"), cost_usd)
+            values["cost_usd"] = max(Decimal("0"), cost_usd)
         if error_message is not None:
-            row.error_message = error_message[:500]
+            values["error_message"] = error_message[:500]
         if cancel_requested is not None:
-            row.cancel_requested = cancel_requested
+            values["cancel_requested"] = cancel_requested
         if completed_at is not None:
-            row.completed_at = completed_at
-        await self.session.commit()
-        await self.session.refresh(row)
-        return row
+            values["completed_at"] = completed_at
+
+        if values:
+            stmt = update(AgentRunModel).where(
+                AgentRunModel.tenant_id == tenant_id,
+                AgentRunModel.id == run_id,
+            )
+            # Terminal states are immutable: never overwrite completed/failed/cancelled.
+            if status is not None:
+                stmt = stmt.where(
+                    AgentRunModel.status.notin_(("completed", "failed", "cancelled"))
+                )
+            await self.session.execute(stmt.values(**values))
+            await self.session.commit()
+
+        refetch = (
+            select(AgentRunModel)
+            .where(
+                AgentRunModel.tenant_id == tenant_id,
+                AgentRunModel.id == run_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+        result = await self.session.execute(refetch)
+        return result.scalar_one_or_none()
 
     async def add_step(
         self,

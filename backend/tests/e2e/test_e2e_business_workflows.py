@@ -119,99 +119,100 @@ def make_mock_llm_response(
 @pytest.mark.critical_e2e
 async def test_e2e_workflow_01_auth_to_chat_lifecycle(
     async_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Workflow 1: Authentication -> authenticated request -> chat -> response -> telemetry/accounting.
+    """Workflow 1: Authentication -> authenticated request -> chat -> response -> telemetry/accounting."""
+    from app.core.config import get_settings
 
-    Boundary:
-    - FastAPI ASGI HTTP boundary (/api/v1/gateway/chat/completions)
-    - Security PEP: reject unauthenticated, accept authenticated with tenant claims
-    - Controlled Provider Double: mock upstream LLM returning realistic token metrics
-    - Telemetry & Accounting: FinOps service records token ledger and budget allocation
-    - Side-Effect: Tier 1 exact cache stores entry; second identical query hits cache.
-    """
-    tenant_id = f"tenant-wf1-{uuid.uuid4().hex[:8]}"
-    correlation_id = f"corr-wf1-{uuid.uuid4().hex[:8]}"
-    user_prompt = "Explain corporate EBITDA formula and operating margin calculation."
+    monkeypatch.setenv("EXACT_CACHE_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        tenant_id = f"tenant-wf1-{uuid.uuid4().hex[:8]}"
+        correlation_id = f"corr-wf1-{uuid.uuid4().hex[:8]}"
+        user_prompt = (
+            "Explain corporate EBITDA formula and operating margin calculation."
+        )
 
-    # 1. Negative Security Boundary: Unauthenticated request must be rejected with HTTP 401
-    unauth_res = await async_client.post(
-        "/api/v1/gateway/chat/completions",
-        json={
-            "model": "gemini-1.5-flash",
-            "messages": [{"role": "user", "content": user_prompt}],
-        },
-    )
-    assert unauth_res.status_code == 401
-
-    # 2. Authenticated Request
-    headers = e2e_auth_headers(tenant_id=tenant_id, correlation_id=correlation_id)
-    double_response = make_mock_llm_response(
-        text="EBITDA represents Earnings Before Interest, Taxes, Depreciation, and Amortization.",
-        model="gemini-1.5-flash",
-        provider="gemini",
-        prompt_tokens=45,
-        completion_tokens=22,
-    )
-
-    with patch(
-        "app.services.ai_gateway.call_upstream_llm_detailed",
-        return_value=double_response,
-    ) as mock_dispatch:
-        res = await async_client.post(
+        # 1. Negative Security Boundary: Unauthenticated request must be rejected with HTTP 401
+        unauth_res = await async_client.post(
             "/api/v1/gateway/chat/completions",
-            headers=headers,
             json={
                 "model": "gemini-1.5-flash",
                 "messages": [{"role": "user", "content": user_prompt}],
-                "temperature": 0.2,
-                "stream": False,
             },
         )
+        assert unauth_res.status_code == 401
 
-        assert res.status_code == 200
-        mock_dispatch.assert_called_once()
-
-    # 3. Response Schema & Metadata Assertions (No exact LLM wording asserted)
-    data = res.json()
-    assert data["object"] == "chat.completion"
-    assert isinstance(data["id"], str)
-    assert len(data["choices"]) >= 1
-    assert isinstance(data["choices"][0]["message"]["content"], str)
-    assert len(data["choices"][0]["message"]["content"]) > 15
-    assert data["usage"]["prompt_tokens"] > 0
-    assert data["usage"]["completion_tokens"] > 0
-    assert data["usage"]["total_tokens"] > 0
-    assert data["cached"] is False
-    assert res.headers.get("x-correlation-id") == correlation_id
-
-    # 4. Telemetry & Accounting Assertions
-    ledger = get_finops_ledger()
-    records = await ledger.get_records(tenant_id)
-    assert len(records) >= 1
-    latest_record = records[-1]
-    assert latest_record.tenant_id == tenant_id
-    assert latest_record.raw_tokens > 0
-
-    # 5. Side-Effect: Tier 1 Exact Cache Hit Verification
-    # Repeat identical query; should be served from cache without invoking provider
-    with patch(
-        "app.services.ai_gateway.call_upstream_llm_detailed"
-    ) as mock_dispatch_hit:
-        res_cached = await async_client.post(
-            "/api/v1/gateway/chat/completions",
-            headers=headers,
-            json={
-                "model": "gemini-1.5-flash",
-                "messages": [{"role": "user", "content": user_prompt}],
-                "temperature": 0.2,
-                "stream": False,
-            },
+        # 2. Authenticated Request
+        headers = e2e_auth_headers(tenant_id=tenant_id, correlation_id=correlation_id)
+        double_response = make_mock_llm_response(
+            text="EBITDA represents Earnings Before Interest, Taxes, Depreciation, and Amortization.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            prompt_tokens=45,
+            completion_tokens=22,
         )
-        assert res_cached.status_code == 200
-        cached_data = res_cached.json()
-        assert cached_data["cached"] is True
-        assert cached_data["tokens_saved"] > 0
-        mock_dispatch_hit.assert_not_called()
+
+        with patch(
+            "app.services.ai_gateway.call_upstream_llm_detailed",
+            return_value=double_response,
+        ) as mock_dispatch:
+            res = await async_client.post(
+                "/api/v1/gateway/chat/completions",
+                headers=headers,
+                json={
+                    "model": "gemini-1.5-flash",
+                    "messages": [{"role": "user", "content": user_prompt}],
+                    "temperature": 0.2,
+                    "stream": False,
+                },
+            )
+
+            assert res.status_code == 200
+            mock_dispatch.assert_called_once()
+
+        # 3. Response Schema & Metadata Assertions (No exact LLM wording asserted)
+        data = res.json()
+        assert data["object"] == "chat.completion"
+        assert isinstance(data["id"], str)
+        assert len(data["choices"]) >= 1
+        assert isinstance(data["choices"][0]["message"]["content"], str)
+        assert len(data["choices"][0]["message"]["content"]) > 15
+        assert data["usage"]["prompt_tokens"] > 0
+        assert data["usage"]["completion_tokens"] > 0
+        assert data["usage"]["total_tokens"] > 0
+        assert data["cached"] is False
+        assert res.headers.get("x-correlation-id") == correlation_id
+
+        # 4. Telemetry & Accounting Assertions
+        ledger = get_finops_ledger()
+        records = await ledger.get_records(tenant_id)
+        assert len(records) >= 1
+        latest_record = records[-1]
+        assert latest_record.tenant_id == tenant_id
+        assert latest_record.raw_tokens > 0
+
+        # 5. Side-Effect: Tier 1 Exact Cache Hit Verification
+        with patch(
+            "app.services.ai_gateway.call_upstream_llm_detailed"
+        ) as mock_dispatch_hit:
+            res_cached = await async_client.post(
+                "/api/v1/gateway/chat/completions",
+                headers=headers,
+                json={
+                    "model": "gemini-1.5-flash",
+                    "messages": [{"role": "user", "content": user_prompt}],
+                    "temperature": 0.2,
+                    "stream": False,
+                },
+            )
+            assert res_cached.status_code == 200
+            cached_data = res_cached.json()
+            assert cached_data["cached"] is True
+            assert cached_data["tokens_saved"] > 0
+            mock_dispatch_hit.assert_not_called()
+    finally:
+        get_settings.cache_clear()
 
 
 # ---------------------------------------------------------------------------
@@ -272,30 +273,12 @@ async def test_e2e_workflow_02_auth_to_agent_task_lifecycle(
     assert r_foreign_access.status_code in (403, 404)
 
     # Step 3: Instantiate and Execute Run Synchronously
-    from app.providers.base import StreamChunk
-
-    async def _fake_agent_stream(**_kwargs):
-        yield StreamChunk(
-            delta_text="Compliance audit completed with zero material discrepancies.",
-            model="gemini-1.5-flash",
-            provider="gemini",
-        )
-        yield StreamChunk(
-            delta_text="",
-            model="gemini-1.5-flash",
-            provider="gemini",
-            finish_reason="stop",
-            telemetry=ProviderCacheTelemetry(
-                provider="gemini",
-                model="gemini-1.5-flash",
-                uncached_input_tokens=45,
-                output_tokens=22,
-            ),
-        )
-
+    agent_finish_resp = make_mock_llm_response(
+        text="Compliance audit completed with zero material discrepancies.",
+    )
     with patch(
-        "app.orchestrator.engine.call_upstream_llm_stream_chunks",
-        side_effect=_fake_agent_stream,
+        "app.orchestrator.engine.call_upstream_llm_detailed",
+        return_value=agent_finish_resp,
     ):
         r_run = await async_client.post(
             f"/api/v1/agent/tasks/{task_id}/runs",
