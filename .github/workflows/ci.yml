@@ -20,6 +20,7 @@ jobs:
   secrets-and-static:
     name: Secrets & Static Analysis
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout Complete Repository History
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -82,6 +83,7 @@ jobs:
   backend-unit-security:
     name: Backend Unit, Contract & Security
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -135,6 +137,7 @@ jobs:
   backend-integration-real-services:
     name: Backend Integration (Postgres, Redis, Qdrant)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16-alpine
@@ -235,6 +238,7 @@ jobs:
   frontend-quality-and-e2e:
     name: Frontend Quality, Contract & E2E
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -268,6 +272,7 @@ jobs:
 
       - name: Install Playwright Chromium
         working-directory: frontend/apps/console
+        timeout-minutes: 5
         run: npx playwright install --with-deps chromium
 
       - name: Playwright E2E & Accessibility Smoke
@@ -287,6 +292,7 @@ jobs:
   container-build-and-scan:
     name: Container Build & Trivy Scan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -340,6 +346,7 @@ jobs:
     name: CI / Merge Gate
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     needs:
       - secrets-and-static
       - backend-unit-security
