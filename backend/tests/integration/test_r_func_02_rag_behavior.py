@@ -168,6 +168,7 @@ async def test_empty_malformed_and_unsupported_documents(
 async def test_repeated_indexing_idempotent(
     test_embedding_provider: EmbeddingProvider,
 ) -> None:
+    tenant_id = f"tenant-dedup-{uuid.uuid4().hex[:8]}"
     vstore = QdrantVectorStore(
         embedding_provider=test_embedding_provider, allow_memory_fallback=True
     )
@@ -177,9 +178,13 @@ async def test_repeated_indexing_idempotent(
         source="mrr.txt",
         metadata={"document_id": "doc-mrr"},
     )
-    await ingestion.ingest(req, tenant_id="tenant-dedup", persist_catalog=False)
-    await ingestion.ingest(req, tenant_id="tenant-dedup", persist_catalog=False)
-    assert len(vstore._memory_vectors["tenant-dedup"]) == 1
+    await ingestion.ingest(req, tenant_id=tenant_id, persist_catalog=False)
+    await ingestion.ingest(req, tenant_id=tenant_id, persist_catalog=False)
+    hits = await vstore.search(
+        query="Recurring subscription revenue", tenant_id=tenant_id, top_k=10
+    )
+    assert len(hits) == 1
+    assert "$15,000,000" in hits[0].content
 
 
 @pytest.mark.asyncio
