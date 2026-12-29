@@ -87,6 +87,11 @@ async def check_readiness() -> HealthResponse:
         "runtime": "operational",
     }
 
+    # Check PostgreSQL / SQL database
+    from app.db.session import check_db_health
+
+    components["database"] = "connected" if await check_db_health() else "unavailable"
+
     # Check Redis
     try:
         import redis.asyncio as aioredis
@@ -101,6 +106,18 @@ async def check_readiness() -> HealthResponse:
         components["redis"] = "connected"
     except Exception:
         components["redis"] = "degraded_fallback_active"
+
+    # Check Qdrant vector store connectivity
+    try:
+        from app.rag.retriever import default_dense_retriever
+
+        components["qdrant"] = (
+            "connected"
+            if await default_dense_retriever.vector_store.check_health()
+            else "unavailable"
+        )
+    except Exception:
+        components["qdrant"] = "unavailable"
 
     return HealthResponse(
         status="healthy",

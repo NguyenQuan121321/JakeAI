@@ -1,0 +1,21 @@
+meta {
+  name: 07 — List Agent Runs
+  type: http
+  seq: 7
+}
+
+get {
+  url: {{base_url}}/api/v1/agent/runs
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token_a}}
+}
+
+tests {
+  test("List agent runs returns 200", function() {
+    expect([200]).to.include(res.getStatus());
+  });
+}

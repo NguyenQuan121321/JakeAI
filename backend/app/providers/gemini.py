@@ -1,12 +1,4 @@
-"""Google Gemini LLM Provider Adapter with Context Caching Telemetry.
-
-Owns:
-1. Credential injection (BYOK tenant key with platform key fallback).
-2. Request translation to Google Generative Language schema.
-3. Response & SSE streaming translation.
-4. Telemetry extraction (cachedContentTokenCount, promptTokenCount, candidatesTokenCount).
-5. Error normalization into typed ProviderErrors with zero credential leakage.
-"""
+"""Google Gemini LLM Provider Adapter with native tools, response_format, and usage telemetry."""
 
 from __future__ import annotations
 
@@ -22,13 +14,10 @@ if TYPE_CHECKING:
 from app.core.byok import get_byok_manager
 from app.core.config import get_settings
 from app.core.credential_redaction import protect_credential
-from app.optimizer.provider_cache_policy import (
-    CacheMissReason,
-    get_provider_cache_policy,
-)
 from app.optimizer.provider_pricing import calculate_provider_costs
 from app.optimizer.two_zone_compiler import get_two_zone_compiler
 from app.providers.base import (
+    CacheMissReason,
     LLMProvider,
     ModelCapabilities,
     ModelCapabilityCatalog,
@@ -46,10 +35,68 @@ from app.providers.errors import (
 )
 
 
+def _convert_tools_to_gemini(
+    tools: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Convert OpenAI-style function tool schemas or native Gemini declarations."""
+    declarations: list[dict[str, Any]] = []
+    for tool in tools:
+        if "functionDeclarations" in tool:
+            declarations.extend(tool["functionDeclarations"])
+            continue
+        fn = tool.get("function") if tool.get("type") == "function" else tool
+        if not isinstance(fn, dict) or not fn.get("name"):
+            continue
+        decl: dict[str, Any] = {
+            "name": fn["name"],
+            "description": fn.get("description", ""),
+        }
+        params = fn.get("parameters") or fn.get("input_schema")
+        if isinstance(params, dict) and params:
+            decl["parameters"] = params
+        declarations.append(decl)
+    if not declarations:
+        return []
+    return [{"functionDeclarations": declarations}]
+
+
+def _apply_response_format(
+    generation_config: dict[str, Any],
+    response_format: dict[str, Any] | str,
+) -> None:
+    """Map OpenAI-style response_format to Gemini generationConfig fields."""
+    if isinstance(response_format, str):
+        if response_format.strip().lower() in ("json", "json_object"):
+            generation_config["responseMimeType"] = "application/json"
+        return
+
+    fmt_type = str(response_format.get("type", "")).lower()
+    if fmt_type == "json_object":
+        generation_config["responseMimeType"] = "application/json"
+    elif fmt_type == "json_schema":
+        generation_config["responseMimeType"] = "application/json"
+        schema_wrapper = response_format.get("json_schema")
+        schema = (
+            schema_wrapper.get("schema")
+            if isinstance(schema_wrapper, dict)
+            else response_format.get("schema")
+        )
+        if isinstance(schema, dict):
+            generation_config["responseSchema"] = schema
+
+
 class GeminiAdapter(LLMProvider):
     """Production adapter for Google Gemini models."""
 
     provider_name: str = "gemini"
+    _ALLOWED_EXTRA_PARAMS: frozenset[str] = frozenset(
+        {
+            "safetySettings",
+            "tools",
+            "toolConfig",
+            "cachedContent",
+        }
+    )
 
     def capabilities(self, model: str) -> ModelCapabilities:
         return ModelCapabilityCatalog.get(model, provider=self.provider_name)
@@ -73,7 +120,7 @@ class GeminiAdapter(LLMProvider):
     def _prepare_payload(self, request: ProviderRequest) -> tuple[str, dict[str, Any]]:
         default_system = (
             request.system_instruction
-            or "You are JakeAI, an enterprise financial and operational AI companion. "
+            or "You are JakeAI, an enterprise AI orchestration assistant. "
             "Respond helpfully, concisely, and professionally in the same language as the user's prompt."
         )
 
@@ -92,29 +139,107 @@ class GeminiAdapter(LLMProvider):
             compiled=compiled,
         )
 
+        # Preserve requested Gemini model names verbatim (never rewrite to gemini-flash-latest).
         gemini_model = (
-            request.model
+            request.model.strip()
             if "gemini" in request.model.lower()
-            else "gemini-flash-latest"
+            else "gemini-2.0-flash"
         )
-        if gemini_model in ("gemini-1.5-flash", "gemini-2.5-flash"):
-            gemini_model = "gemini-flash-latest"
+
+        generation_config: dict[str, Any] = {
+            "temperature": request.temperature,
+            "maxOutputTokens": request.max_tokens,
+        }
+        if request.response_format:
+            _apply_response_format(generation_config, request.response_format)
 
         payload: dict[str, Any] = {
             "contents": contents,
-            "generationConfig": {
-                "temperature": request.temperature,
-                "maxOutputTokens": request.max_tokens,
-            },
+            "generationConfig": generation_config,
         }
         if system_text:
             payload["systemInstruction"] = {"parts": [{"text": system_text}]}
+        if request.tools:
+            gemini_tools = _convert_tools_to_gemini(request.tools)
+            if gemini_tools:
+                payload["tools"] = gemini_tools
         if request.extra_params:
             for k, v in request.extra_params.items():
-                if k not in ("prompt_cache_enabled", "cost_aware", "model_routing"):
+                if k in self._ALLOWED_EXTRA_PARAMS:
                     payload[k] = v
 
         return gemini_model, payload
+
+    def _build_telemetry(
+        self,
+        *,
+        model_name: str,
+        usage_meta: dict[str, Any],
+        latency_ms: float,
+        prefix_hash: str | None = None,
+    ) -> ProviderCacheTelemetry:
+        min_cache_tokens = self.capabilities(model_name).min_cache_tokens
+        prompt_count = int(usage_meta.get("promptTokenCount", 0) or 0)
+        cached_count = int(usage_meta.get("cachedContentTokenCount", 0) or 0)
+        uncached = max(0, prompt_count - cached_count)
+        out_tokens = int(usage_meta.get("candidatesTokenCount", 0) or 0)
+
+        cache_hit = cached_count > 0
+        miss_reason = CacheMissReason.NONE.value
+        if not cache_hit:
+            if prompt_count < min_cache_tokens:
+                miss_reason = CacheMissReason.BELOW_MINIMUM_SIZE.value
+            else:
+                miss_reason = CacheMissReason.COLD_START.value
+
+        costs = calculate_provider_costs(
+            model=model_name,
+            uncached_input_tokens=uncached,
+            cached_input_tokens=cached_count,
+            cache_write_tokens=0,
+            output_tokens=out_tokens,
+        )
+
+        return ProviderCacheTelemetry(
+            is_cache_eligible=(prompt_count >= min_cache_tokens),
+            cache_hit=cache_hit,
+            cached_tokens=cached_count,
+            uncached_input_tokens=uncached,
+            cache_write_tokens=0,
+            output_tokens=out_tokens,
+            prefix_hash=prefix_hash,
+            miss_reason=miss_reason,
+            provider=self.provider_name,
+            model=model_name,
+            latency_ms=round(latency_ms, 2),
+            estimated_baseline_cost_usd=costs.baseline_cost_usd,
+            actual_cost_usd=costs.actual_cost_usd,
+            estimated_savings_usd=costs.savings_usd,
+            savings_percentage=costs.savings_percentage,
+        )
+
+    @staticmethod
+    def _extract_parts(
+        parts: list[dict[str, Any]],
+    ) -> tuple[str, list[dict[str, Any]]]:
+        text_parts: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
+        for idx, part in enumerate(parts):
+            if part.get("text"):
+                text_parts.append(str(part["text"]))
+            elif "functionCall" in part:
+                fc = part["functionCall"]
+                tool_calls.append(
+                    {
+                        "id": f"gemini_call_{idx}",
+                        "type": "function",
+                        "function": {
+                            "name": fc.get("name", ""),
+                            "arguments": json.dumps(fc.get("args") or {}),
+                        },
+                    }
+                )
+        return "".join(text_parts), tool_calls
 
     async def complete(
         self,
@@ -129,7 +254,6 @@ class GeminiAdapter(LLMProvider):
             tools=request.tools,
             user_query=request.prompt,
         )
-        policy = get_provider_cache_policy(model_name)
         prefix_hash = compiled.static_prefix_hash if compiled.static_prefix else None
 
         url = (
@@ -158,7 +282,7 @@ class GeminiAdapter(LLMProvider):
             latency = (time.perf_counter() - start_t) * 1000.0
 
             if res.status_code != 200:
-                body = None
+                body: Any
                 try:
                     body = res.json()
                 except Exception:
@@ -180,53 +304,24 @@ class GeminiAdapter(LLMProvider):
                     status_code=res.status_code,
                     raw_error=exc,
                 ) from None
+
             candidates = data.get("candidates", [])
             text_output = ""
+            tool_calls: list[dict[str, Any]] = []
             finish_reason = "stop"
             if candidates:
                 parts = candidates[0].get("content", {}).get("parts", [])
                 if parts:
-                    text_output = str(parts[0].get("text", "")).strip()
+                    text_output, tool_calls = self._extract_parts(parts)
+                    text_output = text_output.strip()
                 finish_reason = candidates[0].get("finishReason", "stop").lower()
 
-            usage_meta = data.get("usageMetadata", {})
-            prompt_count = usage_meta.get("promptTokenCount", 0)
-            cached_count = usage_meta.get("cachedContentTokenCount", 0)
-            uncached = max(0, prompt_count - cached_count)
-            out_tokens = usage_meta.get("candidatesTokenCount", 0)
-
-            cache_hit = cached_count > 0
-            miss_reason = CacheMissReason.NONE.value
-            if not cache_hit:
-                if prompt_count < policy.min_cache_tokens:
-                    miss_reason = CacheMissReason.BELOW_MINIMUM_SIZE.value
-                else:
-                    miss_reason = CacheMissReason.COLD_START.value
-
-            costs = calculate_provider_costs(
-                model=model_name,
-                uncached_input_tokens=uncached,
-                cached_input_tokens=cached_count,
-                cache_write_tokens=0,
-                output_tokens=out_tokens,
-            )
-
-            telemetry = ProviderCacheTelemetry(
-                is_cache_eligible=(prompt_count >= policy.min_cache_tokens),
-                cache_hit=cache_hit,
-                cached_tokens=cached_count,
-                uncached_input_tokens=uncached,
-                cache_write_tokens=0,
-                output_tokens=out_tokens,
+            usage_meta = data.get("usageMetadata") or {}
+            telemetry = self._build_telemetry(
+                model_name=model_name,
+                usage_meta=usage_meta,
+                latency_ms=latency,
                 prefix_hash=prefix_hash,
-                miss_reason=miss_reason,
-                provider=self.provider_name,
-                model=model_name,
-                latency_ms=round(latency, 2),
-                estimated_baseline_cost_usd=costs.baseline_cost_usd,
-                actual_cost_usd=costs.actual_cost_usd,
-                estimated_savings_usd=costs.savings_usd,
-                savings_percentage=costs.savings_percentage,
             )
 
             return ProviderResponse(
@@ -236,10 +331,12 @@ class GeminiAdapter(LLMProvider):
                 telemetry=telemetry,
                 finish_reason=finish_reason,
                 raw_usage={
-                    "prompt_tokens": prompt_count,
-                    "completion_tokens": out_tokens,
-                    "cached_tokens": cached_count,
+                    "prompt_tokens": telemetry.uncached_input_tokens
+                    + telemetry.cached_tokens,
+                    "completion_tokens": telemetry.output_tokens,
+                    "cached_tokens": telemetry.cached_tokens,
                 },
+                tool_calls=tool_calls or None,
             )
 
         if client is not None:
@@ -258,8 +355,10 @@ class GeminiAdapter(LLMProvider):
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model_name}:streamGenerateContent?alt=sse&key={gemini_key}"
         )
+        start_t = time.perf_counter()
 
         async def _stream_runner(c: httpx.AsyncClient) -> AsyncIterator[StreamChunk]:
+            last_usage_meta: dict[str, Any] | None = None
             try:
                 async with c.stream("POST", url, json=payload) as res:
                     if res.status_code != 200:
@@ -271,28 +370,33 @@ class GeminiAdapter(LLMProvider):
                             model=model_name,
                         )
                     async for line in res.aiter_lines():
-                        if line.startswith("data: "):
-                            data_str = line[6:].strip()
-                            try:
-                                event_data = json.loads(data_str)
-                                candidates = event_data.get("candidates", [])
-                                if candidates:
-                                    parts = (
-                                        candidates[0]
-                                        .get("content", {})
-                                        .get("parts", [])
-                                    )
-                                    if parts:
-                                        text_chunk = parts[0].get("text", "")
-                                        finish = candidates[0].get("finishReason")
-                                        yield StreamChunk(
-                                            delta_text=text_chunk,
-                                            model=model_name,
-                                            provider=self.provider_name,
-                                            finish_reason=finish,
-                                        )
-                            except json.JSONDecodeError:
-                                continue
+                        if not line.startswith("data: "):
+                            continue
+                        data_str = line[6:].strip()
+                        try:
+                            event_data = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+
+                        usage_meta = event_data.get("usageMetadata")
+                        if isinstance(usage_meta, dict) and usage_meta:
+                            last_usage_meta = usage_meta
+
+                        candidates = event_data.get("candidates", [])
+                        if candidates:
+                            parts = candidates[0].get("content", {}).get("parts", [])
+                            text_chunk, tool_calls = (
+                                self._extract_parts(parts) if parts else ("", [])
+                            )
+                            finish = candidates[0].get("finishReason")
+                            if text_chunk or tool_calls or finish:
+                                yield StreamChunk(
+                                    delta_text=text_chunk,
+                                    model=model_name,
+                                    provider=self.provider_name,
+                                    finish_reason=finish,
+                                    tool_call_chunks=tool_calls or None,
+                                )
             except httpx.TimeoutException as exc:
                 raise ProviderTimeoutError(
                     message=f"Provider stream timed out: {exc}",
@@ -307,6 +411,19 @@ class GeminiAdapter(LLMProvider):
                     model=model_name,
                     raw_error=exc,
                 ) from None
+
+            if last_usage_meta is not None:
+                latency = (time.perf_counter() - start_t) * 1000.0
+                yield StreamChunk(
+                    delta_text="",
+                    model=model_name,
+                    provider=self.provider_name,
+                    telemetry=self._build_telemetry(
+                        model_name=model_name,
+                        usage_meta=last_usage_meta,
+                        latency_ms=latency,
+                    ),
+                )
 
         if client is not None:
             async for chunk in _stream_runner(client):

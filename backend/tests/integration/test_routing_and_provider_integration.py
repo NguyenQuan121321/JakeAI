@@ -31,7 +31,7 @@ from app.providers.errors import (
     ProviderError,
 )
 from app.providers.gemini import GeminiAdapter
-from app.providers.openai import OpenAIAdapter
+from app.providers.openai_compatible import OpenAIAdapter
 from app.routing.failover import FailoverConfig, FailoverManager
 from app.routing.router import (
     ModelRouter,

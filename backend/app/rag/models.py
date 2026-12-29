@@ -198,3 +198,7 @@ class RAGGenerationResult(BaseModel):
         default=None,
         description="Canonical 6-stage context envelope bounding model input",
     )
+    usage: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Authoritative token and cost telemetry for FinOps settlement",
+    )

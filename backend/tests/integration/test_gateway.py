@@ -100,12 +100,17 @@ def test_verify_jwt_key_rotation_previous_secret(
 ) -> None:
     import base64
     import secrets
+    from datetime import UTC, datetime
 
     settings = get_settings()
     old = base64.b64encode(secrets.token_bytes(32)).decode()
     monkeypatch.setattr(settings, "JWT_SECRET_PREVIOUS", old)
     monkeypatch.setattr(settings, "JWT_PREVIOUS_KEY_ID", "previous-explicit")
-    monkeypatch.setattr(settings, "JWT_PREVIOUS_LAST_ISSUED_AT", int(time.time()))
+    monkeypatch.setattr(
+        settings,
+        "JWT_PREVIOUS_LAST_ISSUED_AT",
+        datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
     from tests.fixtures.auth import create_test_jwt as mint
 
     token = mint(sub="42", secret_key=old, headers={"kid": "previous-explicit"})
@@ -197,6 +202,32 @@ async def test_chat_stream_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify /chat/stream validates JWT, injects context, and streams SSE."""
+    from typing import Any
+
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def _fake_stream(**_kwargs: Any):
+        yield StreamChunk(
+            delta_text="Q3 EBITDA calculated.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=15,
+                output_tokens=6,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", _fake_stream
+    )
     token = create_test_jwt(
         sub="user-99",
         tenant_id="tenant-acme",
@@ -219,8 +250,9 @@ async def test_chat_stream_success(
 
     body = response.text
     assert "event: status" in body
-    assert "event: error" in body or "event: done" in body
-    assert "tenant-acme" in body
+    assert "event: token" in body
+    assert "event: done" in body
+    assert "test-conv-01" in body
 
 
 def test_exchange_obo_token() -> None:

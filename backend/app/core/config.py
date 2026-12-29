@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     VERSION: str = "0.1.0"
     DESCRIPTION: str = (
         "Enterprise-grade embedded AI platform integrating with FinnApiGo "
-        "as upstream Identity, Authorization, and Business Core."
+        "as upstream Identity and Access Management (IAM) service."
     )
     API_V1_STR: str = "/api/v1"
     ENVIRONMENT: str = "development"
@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     ]
 
     # FinnApiGo JWT & Identity Provider Integration
-    FINNAPIGO_JWKS_URL: str = "http://localhost:8080/.well-known/jwks.json"
+    FINNAPIGO_BASE_URL: str = ""
     JWT_ALGORITHM: str = "HS256"
     JWT_SECRET_KEY: str = Field(default="", repr=False, exclude=True)
     JWT_SECRET_PREVIOUS: str | None = Field(default=None, repr=False, exclude=True)
@@ -41,32 +41,39 @@ class Settings(BaseSettings):
     JWT_ISSUER: str = "finnapigo"
     JWT_KEY_ID: str = ""
     JWT_PREVIOUS_KEY_ID: str = ""
-    JWT_PREVIOUS_LAST_ISSUED_AT: int | None = None
+    JWT_PREVIOUS_LAST_ISSUED_AT: str | None = None
     IDENTITY_STATE_URL: str = ""
     IDENTITY_STATE_KEY_ID: str = ""
     IDENTITY_STATE_SECRET: str = Field(default="", repr=False, exclude=True)
     IDENTITY_STATE_CA_FILE: str = ""
-    IDENTITY_STATE_TIMEOUT_SECONDS: float = Field(default=3.0, gt=0, le=5)
+    IDENTITY_STATE_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0, le=30.0)
     IDENTITY_STATE_CONCURRENCY: int = Field(default=16, ge=1, le=64)
     OPERATOR_METRICS_SECRET: str = Field(default="", repr=False, exclude=True)
 
     # State, Caching & Vector Database
+    DATABASE_URL: str = Field(
+        default="sqlite+aiosqlite:///:memory:", repr=False, exclude=True
+    )
     REDIS_URL: str = "redis://localhost:6379/0"
     QDRANT_URL: str = "http://localhost:6333"
     QDRANT_API_KEY: str | None = None
+    EXACT_CACHE_ENABLED: bool = False
+    EXACT_CACHE_TTL_SECONDS: int = 300
 
-    # Context & Data Management (RAG) Settings
-    EMBEDDING_PROVIDER: str = "fastembed"
-    EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
-    EMBEDDING_DIMENSION: int = 384
+    # Context & Data Management (RAG) Settings (API-First Embeddings)
+    EMBEDDING_PROVIDER: str = "gemini"
+    EMBEDDING_MODEL: str = "text-embedding-004"
+    EMBEDDING_DIMENSION: int = 768
     EMBEDDING_VERSION: str = "v1.0"
-    RERANKER_MODEL: str = "BAAI/bge-reranker-base"
-    BM25_STORAGE_PATH: str = "data/bm25_index.json"
+    EMBEDDING_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0, le=60.0)
 
     # Model Provider API Keys
     GEMINI_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
     OPENAI_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
     ANTHROPIC_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
+    GROQ_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
+    DEEPSEEK_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
+    OPENROUTER_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
 
     # Tier 5: Provider Prompt Caching Feature Flag
     PROVIDER_PROMPT_CACHE_ENABLED: bool = True
@@ -90,12 +97,9 @@ class Settings(BaseSettings):
     )
     BYOK_RETIRED_KEY_IDS: list[str] = []
     BYOK_RETIRED_KEY_HASHES: list[str] = []
-    BYOK_STORAGE_BACKEND: str = "redis"
-    BYOK_REDIS_URL: str = Field(default="", repr=False, exclude=True)
+    BYOK_STORAGE_BACKEND: str = "sql"
     FINNAPIGO_SERVICE_SECRET: str = Field(default="", repr=False, exclude=True)
     AUDIT_HMAC_KEY: str = Field(default="", repr=False, exclude=True)
-    PAYOS_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
-    PAYOS_CHECKSUM_KEY: str = Field(default="", repr=False, exclude=True)
     INTERNAL_GATEWAY_SECRET: str = Field(default="", repr=False, exclude=True)
 
     # Phase 07: Production Hardening, Timeouts & Safety Limits
@@ -105,6 +109,13 @@ class Settings(BaseSettings):
     MAX_REQUEST_BODY_BYTES: int = 10_485_760  # 10 MB payload ceiling
     REDIS_CONNECT_TIMEOUT_SECONDS: float = 0.5
     REDIS_COOLDOWN_SECONDS: float = 5.0
+
+    # Canonical AI Orchestrator Bounds
+    ORCHESTRATOR_DEFAULT_MAX_STEPS: int = Field(default=6, ge=1, le=10)
+    ORCHESTRATOR_HARD_MAX_STEPS: int = Field(default=10, ge=1, le=20)
+    ORCHESTRATOR_RUN_TIMEOUT_SECONDS: float = Field(default=120.0, gt=0, le=600.0)
+    ORCHESTRATOR_TOOL_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0, le=60.0)
+    IAM_TOOL_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0, le=30.0)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -132,7 +143,7 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Published signing key is retired in every environment"
                 )
-        if self.BYOK_STORAGE_BACKEND not in {"redis", "memory"}:
+        if self.BYOK_STORAGE_BACKEND not in {"sql", "memory"}:
             raise ValueError("Unsupported BYOK storage backend")
         if self.ENVIRONMENT.lower() != "production":
             return self
@@ -186,15 +197,23 @@ class Settings(BaseSettings):
                 for key in material
             ):
                 raise ValueError
-            if self.PAYOS_API_KEY:
-                material.append(decode_secret(self.PAYOS_CHECKSUM_KEY, encoding="hex"))
             if len(set(material)) != len(material):
                 raise ValueError
-            if self.BYOK_STORAGE_BACKEND != "redis" or not self.BYOK_REDIS_URL:
+            db_target = urlsplit(self.DATABASE_URL.strip())
+            if (
+                db_target.scheme not in {"postgresql+asyncpg", "postgresql", "postgres"}
+                or not db_target.hostname
+            ):
                 raise ValueError
+            if self.BYOK_STORAGE_BACKEND != "sql":
+                raise ValueError
+            if self.EMBEDDING_PROVIDER.lower() not in {"gemini", "openai"}:
+                raise ValueError(
+                    "Production EMBEDDING_PROVIDER must be 'gemini' or 'openai'"
+                )
         except ValueError:
             raise ValueError(
-                "Production secrets require distinct provisioned signing/internal/service/audit/encryption material, key IDs and dedicated Redis"
+                "Production secrets require distinct provisioned signing/internal/service/audit/encryption material, key IDs, and PostgreSQL DATABASE_URL"
             ) from None
         return self
 
@@ -220,3 +239,19 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Retrieve cached application settings instance."""
     return Settings()
+
+
+def resolve_finnapigo_base_url(settings: Settings | None = None) -> str:
+    """Resolve the FinnApiGo IAM base URL from explicit config or IDENTITY_STATE_URL."""
+    from urllib.parse import urlsplit
+
+    cfg = settings or get_settings()
+    explicit = cfg.FINNAPIGO_BASE_URL.strip().rstrip("/")
+    if explicit:
+        return explicit
+    state_url = cfg.IDENTITY_STATE_URL.strip()
+    if state_url:
+        parsed = urlsplit(state_url)
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}"
+    return ""

@@ -9,7 +9,8 @@ import asyncio
 import json
 
 from app.core.byok import get_byok_manager
-from app.core.byok_storage import BYOKError, RedisStore
+from app.core.byok_storage import BYOKError
+from app.db.session import close_db_engine
 
 
 async def migrate(cursor: str, count: int) -> int:
@@ -27,8 +28,7 @@ async def migrate(cursor: str, count: int) -> int:
         print(json.dumps({"error": exc.code, "restart_cursor": "0"}))
         return 1
     finally:
-        if isinstance(manager.store, RedisStore):
-            await manager.store.client.aclose()
+        await close_db_engine()
 
 
 if __name__ == "__main__":

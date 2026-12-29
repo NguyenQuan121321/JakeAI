@@ -1,4 +1,4 @@
-"""Document parsers for plain text, Markdown, and PDF formats."""
+"""Self-contained document parsers for plain text, Markdown, and PDF formats."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import contextlib
 import io
 import logging
 import mimetypes
+import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
@@ -17,11 +18,35 @@ from app.rag.normalizer import normalize_text
 
 logger = logging.getLogger(__name__)
 
+ALLOWED_UPLOAD_EXTENSIONS: frozenset[str] = frozenset({".txt", ".md", ".pdf"})
+MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024  # 10 MB
+
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def sanitize_filename(filename: str | None, default: str = "document.txt") -> str:
+    """Strip path separators, traversal sequences, and control chars from filenames."""
+    if not filename:
+        return default
+    # Normalize Windows and POSIX separators, keep only the final segment.
+    cleaned = filename.replace("\\", "/").split("/")[-1]
+    cleaned = _CONTROL_CHARS_RE.sub("", cleaned).strip()
+    while ".." in cleaned:
+        cleaned = cleaned.replace("..", "")
+    cleaned = cleaned.lstrip(". ")
+    if not cleaned:
+        return default
+    if len(cleaned) > 255:
+        stem = Path(cleaned).stem[:240]
+        suffix = Path(cleaned).suffix[:15]
+        cleaned = f"{stem}{suffix}" or default
+    return cleaned
+
 
 class UnsupportedDocumentTypeError(ValueError):
     """Raised when a file format or MIME type is not supported by the ingestion pipeline."""
-
-    pass
 
 
 class ParsedDocument(BaseModel):
@@ -42,13 +67,11 @@ class BaseDocumentParser(ABC):
     @abstractmethod
     def supported_mime_types(self) -> set[str]:
         """Set of supported MIME types."""
-        pass
 
     @property
     @abstractmethod
     def supported_extensions(self) -> set[str]:
         """Set of supported file extensions (including leading dot)."""
-        pass
 
     @abstractmethod
     def parse_bytes(
@@ -58,7 +81,6 @@ class BaseDocumentParser(ABC):
         metadata: dict[str, Any] | None = None,
     ) -> ParsedDocument:
         """Parse raw binary data into a ParsedDocument."""
-        pass
 
     def parse_text(
         self,
@@ -109,8 +131,34 @@ class PlainTextParser(BaseDocumentParser):
         )
 
 
+def _extract_markdown_headings(text: str) -> list[str]:
+    """Extract ATX Markdown headings using stdlib only, skipping fenced code blocks."""
+    headings: list[str] = []
+    in_fence = False
+    fence_marker = ""
+    for line in text.splitlines():
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+                fence_marker = ""
+            continue
+        if in_fence:
+            continue
+        heading_match = _HEADING_RE.match(line)
+        if heading_match:
+            heading_text = heading_match.group(1).strip()
+            if heading_text:
+                headings.append(heading_text)
+    return headings
+
+
 class MarkdownParser(BaseDocumentParser):
-    """Structure-aware Markdown parser extracting section headings and prose."""
+    """Structure-aware Markdown parser using stdlib only (no optional deps)."""
 
     @property
     def supported_mime_types(self) -> set[str]:
@@ -132,30 +180,7 @@ class MarkdownParser(BaseDocumentParser):
         except UnicodeDecodeError:
             text = data.decode("latin-1", errors="replace")
 
-        headings: list[str] = []
-        try:
-            from markdown_it import MarkdownIt
-
-            md = MarkdownIt()
-            tokens = md.parse(text)
-            for i, token in enumerate(tokens):
-                if (
-                    token.type == "heading_open"
-                    and i + 1 < len(tokens)
-                    and tokens[i + 1].type == "inline"
-                ):
-                    headings.append(tokens[i + 1].content)
-        except (ImportError, ModuleNotFoundError) as exc:
-            logger.warning(
-                "Optional Markdown heading extraction unavailable: markdown_it dependency missing (%s). Continuing without headings.",
-                type(exc).__name__,
-            )
-        except (ValueError, TypeError, AttributeError) as exc:
-            logger.warning(
-                "Optional Markdown heading extraction failed during token parsing (%s). Continuing without headings.",
-                type(exc).__name__,
-            )
-
+        headings = _extract_markdown_headings(text)
         normalized = normalize_text(text)
         meta["byte_size"] = len(data)
         meta["char_count"] = len(normalized)
@@ -188,17 +213,21 @@ class PDFParser(BaseDocumentParser):
         data: bytes,
         filename: str = "document.pdf",
         metadata: dict[str, Any] | None = None,
+        *,
+        require_pdf_magic: bool = False,
     ) -> ParsedDocument:
         meta = metadata.copy() if metadata else {}
         if not data.startswith(b"%PDF"):
-            # Attempt to decode base64 payload in case raw PDF was passed via JSON string
+            if require_pdf_magic:
+                raise ValueError(
+                    f"Invalid PDF file '{filename}': missing %PDF magic header."
+                )
             with contextlib.suppress(Exception):
                 decoded = base64.b64decode(data, validate=True)
                 if decoded.startswith(b"%PDF"):
                     data = decoded
 
         if not data.startswith(b"%PDF"):
-            # Plain text string passed with a .pdf source filename (pre-extracted text)
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError:
@@ -268,7 +297,6 @@ def get_parser(
         if guessed_mime and guessed_mime in parser.supported_mime_types:
             return parser
 
-    # If the input is raw text string and does not have an explicit unsupported file extension, treat as plain text
     unsupported_binary_extensions = {
         ".exe",
         ".bin",

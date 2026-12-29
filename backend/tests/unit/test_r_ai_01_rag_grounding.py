@@ -23,7 +23,6 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
-from app.rag.bm25 import BM25Retriever
 from app.rag.citations import CitationGenerator
 from app.rag.embedding import EmbeddingProvider, TestOnlyFakeEmbeddingProvider
 from app.rag.grounding import (
@@ -40,7 +39,7 @@ from app.rag.models import (
     DocumentChunk,
 )
 from app.rag.pipeline import RAGPipeline
-from app.rag.retriever import HybridRetriever
+from app.rag.retriever import DenseRetriever
 from app.rag.vector_store import QdrantVectorStore
 
 
@@ -71,9 +70,10 @@ async def test_scenario_01_fully_supported_with_provenance_tracing(
     test_embedding_provider: EmbeddingProvider,
 ) -> None:
     """Verify supported claims map to evidence, trace claim -> passage -> source metadata, and generate valid citations."""
-    vstore = QdrantVectorStore(embedding_provider=test_embedding_provider)
-    bm25 = BM25Retriever(auto_save=False)
-    retriever = HybridRetriever(vector_store=vstore, bm25=bm25)
+    vstore = QdrantVectorStore(
+        embedding_provider=test_embedding_provider, allow_memory_fallback=True
+    )
+    retriever = DenseRetriever(vector_store=vstore)
     pipeline = RAGPipeline(retriever=retriever)
 
     tenant_id = "tenant-prov-01"
@@ -86,8 +86,10 @@ async def test_scenario_01_fully_supported_with_provenance_tracing(
         source="ACME_10K_FY2026.pdf",
         metadata={"fiscal_year": 2026, "type": "annual_filing"},
     )
-    ingest_res = await pipeline.ingest_document(req, tenant_id=tenant_id)
-    assert ingest_res.status == "success"
+    ingest_res = await pipeline.ingest_document(
+        req, tenant_id=tenant_id, persist_catalog=False
+    )
+    assert ingest_res.status == "ready"
 
     # Simulated LLM generating grounded claims
     generated_text = (
@@ -367,9 +369,10 @@ async def test_scenario_09_irrelevant_chunks_suppressed(
     test_embedding_provider: EmbeddingProvider,
 ) -> None:
     """Verify irrelevant documents in index are neither echoed nor cited on unrelated queries."""
-    vstore = QdrantVectorStore(embedding_provider=test_embedding_provider)
-    bm25 = BM25Retriever(auto_save=False)
-    retriever = HybridRetriever(vector_store=vstore, bm25=bm25)
+    vstore = QdrantVectorStore(
+        embedding_provider=test_embedding_provider, allow_memory_fallback=True
+    )
+    retriever = DenseRetriever(vector_store=vstore)
     pipeline = RAGPipeline(retriever=retriever)
 
     tenant_id = "tenant-cafeteria"
@@ -377,7 +380,7 @@ async def test_scenario_09_irrelevant_chunks_suppressed(
         content="The employee cafeteria serves vegetable lasagna on Thursdays and clam chowder on Fridays.",
         source="Cafeteria_Menu.txt",
     )
-    await pipeline.ingest_document(req, tenant_id=tenant_id)
+    await pipeline.ingest_document(req, tenant_id=tenant_id, persist_catalog=False)
 
     res = await pipeline.generate_grounded_answer(
         query="What was our EBITDA and net operating debt?",
@@ -478,8 +481,21 @@ async def test_scenario_11_all_claims_contradicted_abstained() -> None:
 @pytest.mark.asyncio
 async def test_scenario_12_public_http_api_boundary_grounding(
     auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify public HTTP endpoint /api/v1/rag/generate executes full 10-step RAG and returns grounding provenance."""
+    from unittest.mock import AsyncMock
+
+    import app.rag.pipeline as pipeline_mod
+
+    monkeypatch.setattr(
+        pipeline_mod,
+        "call_upstream_llm",
+        AsyncMock(
+            return_value="Enterprise software maintenance revenue was $65,000,000 for Q3."
+        ),
+    )
+
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://testserver",

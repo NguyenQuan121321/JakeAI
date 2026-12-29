@@ -1,15 +1,24 @@
 """Redis-backed Token Bucket Rate Limiter with In-Memory Resilient Fallback."""
 
+import logging
 import time
 from typing import Any
 
 import redis.asyncio as aioredis
-from fastapi import HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
 
-from app.core.redis_client import acquire_redis_client
+from app.core.context import TenantContext
+from app.core.redis_client import (
+    acquire_redis_client,
+    is_client_bound_to_current_loop,
+    is_mock_redis_client,
+)
+from app.core.security import get_current_tenant
+
+logger = logging.getLogger(__name__)
 
 # Atomic Redis Lua script to eliminate TOCTOU race conditions under high concurrency
-_RATELIMIT_LUA_SCRIPT = """  # nosec B105
+_RATELIMIT_LUA_SCRIPT = """
 local key = KEYS[1]
 local capacity = tonumber(ARGV[1])
 local refill_rate = tonumber(ARGV[2])
@@ -38,7 +47,7 @@ else
     local wait_time = (1.0 - current_tokens) / refill_rate
     return {0, math.floor(current_tokens), math.ceil(wait_time)}
 end
-"""
+"""  # nosec B105
 
 
 class TokenBucketRateLimiter:
@@ -54,6 +63,7 @@ class TokenBucketRateLimiter:
         self.capacity = burst
         self.refill_rate = rate_per_minute / 60.0  # Tokens per second
         self.enable_redis = enable_redis
+        self.last_backend: str = "memory"
         self._memory_store: dict[str, tuple[float, float]] = {}
         self._redis_client: aioredis.Redis | None = None
         self._redis_retry_after: float = 0.0
@@ -62,6 +72,14 @@ class TokenBucketRateLimiter:
         """Lazily initialize Redis async connection with connection failure backoff."""
         if not self.enable_redis:
             return None
+
+        if self._redis_client is not None:
+            if is_mock_redis_client(self._redis_client):
+                return self._redis_client
+            if not is_client_bound_to_current_loop(self._redis_client):
+                self._redis_client = None
+            else:
+                return self._redis_client
 
         now = time.time()
         if self._redis_client is None:
@@ -119,6 +137,7 @@ class TokenBucketRateLimiter:
         redis = await self._get_redis()
 
         if redis is None:
+            self.last_backend = "memory"
             return self._check_in_memory(key)
 
         now = time.time()
@@ -136,20 +155,33 @@ class TokenBucketRateLimiter:
             )
 
             if isinstance(result, list) and len(result) >= 3:
+                self.last_backend = "redis"
                 allowed = bool(result[0] == 1)
                 remaining = int(result[1])
                 wait_time = float(result[2])
                 return allowed, remaining, wait_time
 
+            logger.warning(
+                "Unexpected Redis rate limiter Lua result type %s; falling back to memory",
+                type(result).__name__,
+            )
+            self.last_backend = "memory"
             return self._check_in_memory(key)
-        except Exception:
-            # On connection failure, reset client and fall back to memory
+        except aioredis.ResponseError as exc:
+            logger.error("Redis rate limiter Lua script error: %s", exc)
+            raise
+        except (aioredis.RedisError, OSError, TimeoutError) as exc:
+            logger.warning(
+                "Redis rate limiter unavailable (%s); falling back to in-memory bucket",
+                exc,
+            )
             self._redis_client = None
             self._redis_retry_after = now + 15.0
+            self.last_backend = "memory"
             return self._check_in_memory(key)
 
 
-default_rate_limiter = TokenBucketRateLimiter(rate_per_minute=60, burst=10)
+default_rate_limiter = TokenBucketRateLimiter(rate_per_minute=120, burst=30)
 
 
 async def enforce_rate_limit(
@@ -178,3 +210,11 @@ async def enforce_rate_limit(
                 "X-RateLimit-Reset": str(int(time.time() + retry_after)),
             },
         )
+
+
+async def rate_limit_dependency(
+    request: Request,
+    context: TenantContext = Depends(get_current_tenant),
+) -> None:
+    """Enforce tenant and client IP rate limiting as a FastAPI route dependency."""
+    await enforce_rate_limit(request, context.tenant_id)

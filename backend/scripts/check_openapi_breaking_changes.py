@@ -243,6 +243,18 @@ def main() -> None:
 
         # Check for major release bypass indicator
         commit_msg = os.environ.get("COMMIT_MESSAGE", "")
+        if not commit_msg:
+            try:
+                proc = subprocess.run(
+                    ["git", "log", "-1", "--pretty=%B"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    commit_msg = proc.stdout.strip()
+            except Exception:
+                commit_msg = ""
         pr_title = os.environ.get("PR_TITLE", "")
         is_major_bump = (
             "!:" in commit_msg or "!:" in pr_title or "BREAKING CHANGE" in commit_msg

@@ -137,8 +137,34 @@ def test_runtime_telemetry_metrics_endpoint(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_sse_stream_ordering_and_flush(async_client: AsyncClient) -> None:
+async def test_chat_sse_stream_ordering_and_flush(
+    async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify strict SSE event sequence: status -> token -> telemetry -> done."""
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def _fake_stream(**_kwargs: Any):
+        yield StreamChunk(
+            delta_text="Liquidity ratio is 2.1.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=15,
+                output_tokens=7,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", _fake_stream
+    )
     headers = create_test_auth_headers()
     response = await async_client.post(
         "/api/v1/chat/stream",
@@ -186,28 +212,34 @@ async def test_chat_sse_stream_cancellation_and_token_accounting() -> None:
             self._call_count += 1
             return self._call_count >= 1
 
-    async def mock_workflow(*args: Any, **kwargs: Any) -> Any:
-        yield {
-            "node": "supervisor",
-            "workflow_phase": "planning",
-            "mascot_state": "thinking",
-            "messages": ["Analyzing financial statements..."],
-        }
-        yield {
-            "node": "synthesizer",
-            "workflow_phase": "synthesis",
-            "mascot_state": "success",
-            "messages": ["Finalizing report"],
-            "final_response": "Here is the variance analysis.",
-        }
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def mock_stream(**_kwargs: Any) -> Any:
+        yield StreamChunk(
+            delta_text="Analyzing...",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=10,
+                output_tokens=3,
+            ),
+        )
 
     metrics.reset()
     events = []
     fake_req = MockDisconnectRequest()
 
     with patch(
-        "app.api.v1.endpoints.chat.stream_multi_agent_workflow",
-        side_effect=mock_workflow,
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks",
+        side_effect=mock_stream,
     ):
         gen = generate_chat_stream(
             prompt="Explain balance sheet variance analysis",
@@ -226,8 +258,9 @@ async def test_chat_sse_stream_cancellation_and_token_accounting() -> None:
 
 @pytest.mark.asyncio
 async def test_chat_sse_stream_timeout() -> None:
-    """Verify that stream exceeding STREAM_TIMEOUT_SECONDS emits an error frame."""
+    """Verify that stream exceeding ORCHESTRATOR_RUN_TIMEOUT_SECONDS emits an error frame."""
     from app.api.v1.endpoints.chat import generate_chat_stream
+    from app.providers.base import StreamChunk
 
     ctx = TenantContext(
         tenant_id="tenant-timeout-test",
@@ -236,13 +269,27 @@ async def test_chat_sse_stream_timeout() -> None:
         permissions=["chat:write", "rag:read"],
     )
 
-    with patch("app.api.v1.endpoints.chat.get_settings") as mock_settings:
-        settings = get_settings()
-        mock_conf = settings.model_copy(update={"STREAM_TIMEOUT_SECONDS": 0.001})
-        mock_settings.return_value = mock_conf
+    async def _slow_stream(**_kwargs: Any) -> Any:
+        await asyncio.sleep(0.05)
+        yield StreamChunk(
+            delta_text="late",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+        )
 
-        # Wait to ensure duration > 0.001
-        await asyncio.sleep(0.005)
+    with (
+        patch("app.orchestrator.engine.get_settings") as mock_settings,
+        patch(
+            "app.orchestrator.engine.call_upstream_llm_stream_chunks",
+            side_effect=_slow_stream,
+        ),
+    ):
+        settings = get_settings()
+        mock_conf = settings.model_copy(
+            update={"ORCHESTRATOR_RUN_TIMEOUT_SECONDS": 0.001}
+        )
+        mock_settings.return_value = mock_conf
 
         events = []
         gen = generate_chat_stream(
@@ -313,6 +360,8 @@ async def test_redis_outage_resilient_cooldown_and_recovery() -> None:
     """Verify SemanticCacheManager fails open on Redis outage and recovers after cooldown."""
     cache = get_semantic_cache_manager()
     cache.reset_metrics()
+    orig_enabled = cache._explicit_enabled
+    cache._explicit_enabled = True
 
     # Simulate failing Redis
     failing_redis = AsyncMock()
@@ -323,31 +372,34 @@ async def test_redis_outage_resilient_cooldown_and_recovery() -> None:
     cache.redis_client = failing_redis
     cache._redis_available = True
 
-    # 1. Call get: should catch ConnectionError, set cooldown, and return None without crash
-    res = await cache.get(
-        "Test prompt during Redis outage", tenant_id="tenant-resilience"
-    )
-    assert res is None
-    assert cache._redis_available is False
-    assert cache._redis_retry_after > time.time()
+    try:
+        # 1. Call get: should catch ConnectionError, set cooldown, and return None without crash
+        res = await cache.get(
+            "Test prompt during Redis outage", tenant_id="tenant-resilience"
+        )
+        assert res is None
+        assert cache._redis_available is False
+        assert cache._redis_retry_after > time.time()
 
-    # 2. Immediate second call: during cooldown, skips Redis and checks memory cleanly
-    res2 = await cache.get(
-        "Test prompt during Redis outage", tenant_id="tenant-resilience"
-    )
-    assert res2 is None
+        # 2. Immediate second call: during cooldown, skips Redis and checks memory cleanly
+        res2 = await cache.get(
+            "Test prompt during Redis outage", tenant_id="tenant-resilience"
+        )
+        assert res2 is None
 
-    # 3. Simulate Redis recovery after cooldown expires
-    cache._redis_retry_after = time.time() - 1.0
-    recovered_redis = AsyncMock()
-    recovered_redis.ping.return_value = True
-    recovered_redis.get.return_value = None
+        # 3. Simulate Redis recovery after cooldown expires
+        cache._redis_retry_after = time.time() - 1.0
+        recovered_redis = AsyncMock()
+        recovered_redis.ping.return_value = True
+        recovered_redis.get.return_value = None
 
-    with patch("redis.asyncio.from_url", return_value=recovered_redis):
-        cache.redis_client = None
-        # Call should re-probe Redis successfully
-        await cache.get("Probe after recovery", tenant_id="tenant-resilience")
-        assert cache._redis_available is True
+        with patch("redis.asyncio.from_url", return_value=recovered_redis):
+            cache.redis_client = None
+            # Call should re-probe Redis successfully
+            await cache.get("Probe after recovery", tenant_id="tenant-resilience")
+            assert cache._redis_available is True
+    finally:
+        cache._explicit_enabled = orig_enabled
 
 
 @pytest.mark.asyncio
@@ -466,21 +518,22 @@ async def test_chat_sse_stream_provider_error_mid_stream() -> None:
         permissions=["chat:write", "rag:read"],
     )
 
-    async def failing_workflow(*args: Any, **kwargs: Any) -> Any:
-        yield {
-            "node": "supervisor",
-            "workflow_phase": "planning",
-            "mascot_state": "thinking",
-            "messages": ["Step 1 starting..."],
-        }
+    from app.providers.base import StreamChunk
+
+    async def failing_stream(**_kwargs: Any) -> Any:
+        yield StreamChunk(
+            delta_text="Starting...",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
         raise RuntimeError(
             "Provider connection died with sk-proj-supersecretkey99999999"
         )
 
     events = []
     with patch(
-        "app.api.v1.endpoints.chat.stream_multi_agent_workflow",
-        side_effect=failing_workflow,
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks",
+        side_effect=failing_stream,
     ):
         gen = generate_chat_stream(
             prompt="Analyze portfolio alpha",
@@ -548,27 +601,33 @@ async def test_chat_sse_stream_slow_provider_bounded() -> None:
         permissions=["chat:write", "rag:read"],
     )
 
-    async def slow_workflow(*args: Any, **kwargs: Any) -> Any:
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def slow_stream(**_kwargs: Any) -> Any:
         await asyncio.sleep(0.05)
-        yield {
-            "node": "supervisor",
-            "workflow_phase": "planning",
-            "mascot_state": "thinking",
-            "messages": ["Analyzing step 1..."],
-        }
+        yield StreamChunk(
+            delta_text="Output ",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
         await asyncio.sleep(0.05)
-        yield {
-            "node": "synthesizer",
-            "workflow_phase": "synthesis",
-            "mascot_state": "success",
-            "messages": ["Synthesis finished"],
-            "final_response": "Output text here.",
-        }
+        yield StreamChunk(
+            delta_text="text here.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=12,
+                output_tokens=4,
+            ),
+        )
 
     events = []
     with patch(
-        "app.api.v1.endpoints.chat.stream_multi_agent_workflow",
-        side_effect=slow_workflow,
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks",
+        side_effect=slow_stream,
     ):
         gen = generate_chat_stream(
             prompt="Compute compound interest",

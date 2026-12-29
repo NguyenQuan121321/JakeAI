@@ -1,4 +1,4 @@
-"""Authenticated, bounded Finn HTTPS introspection; no cross-request positive cache."""
+"""Authenticated, bounded Finn HTTPS introspection with fail-closed <=15s positive TTL cache."""
 
 import asyncio
 import hashlib
@@ -6,6 +6,7 @@ import hmac
 import json
 import ssl
 import time
+from collections import OrderedDict
 from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -20,6 +21,26 @@ from fastapi import HTTPException
 from app.core.config import Settings, get_settings
 from app.core.identity import configured_keys, decode_signing_key, unique_object
 from app.core.secret_material import validate_key_id
+
+_MAX_POSITIVE_CACHE_ENTRIES = 2048
+_MAX_POSITIVE_CACHE_TTL_SECONDS = 15
+_CLOCK_SKEW_TOLERANCE_SECONDS = 15
+
+
+def _positive_cache_key(
+    claims: Mapping[str, Any],
+) -> tuple[str, str, str, int, int, str]:
+    perms_digest = hashlib.sha256(
+        json.dumps(list(claims["perms"]), separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return (
+        str(claims["jti"]),
+        str(claims["tid"]),
+        str(claims["sid"]),
+        int(claims["pwdver"]),
+        int(claims["auth_epoch"]),
+        perms_digest,
+    )
 
 
 class IdentityStateClient:
@@ -39,6 +60,10 @@ class IdentityStateClient:
         validate_key_id(settings.IDENTITY_STATE_KEY_ID)
         self.settings = settings
         self.slots = asyncio.Semaphore(settings.IDENTITY_STATE_CONCURRENCY)
+        self._cache_max_entries: int = _MAX_POSITIVE_CACHE_ENTRIES
+        self._positive_cache: OrderedDict[
+            tuple[str, str, str, int, int, str], float
+        ] = OrderedDict()
         ca = ssl.create_default_context(cafile=settings.IDENTITY_STATE_CA_FILE or None)
         self.client = httpx.AsyncClient(
             verify=ca,
@@ -52,82 +77,126 @@ class IdentityStateClient:
         )
 
     async def close(self) -> None:
+        self._positive_cache.clear()
         await self.client.aclose()
+
+    def _cache_get(self, key: tuple[str, str, str, int, int, str]) -> bool:
+        expires_at = self._positive_cache.get(key)
+        if expires_at is None:
+            return False
+        if time.monotonic() >= expires_at:
+            self._positive_cache.pop(key, None)
+            return False
+        self._positive_cache.move_to_end(key)
+        return True
+
+    def _cache_set(self, key: tuple[str, str, str, int, int, str], ttl: int) -> None:
+        if ttl <= 0:
+            self._positive_cache.pop(key, None)
+            return
+        bounded_ttl = min(ttl, _MAX_POSITIVE_CACHE_TTL_SECONDS)
+        self._positive_cache[key] = time.monotonic() + bounded_ttl
+        self._positive_cache.move_to_end(key)
+        while len(self._positive_cache) > self._cache_max_entries:
+            self._positive_cache.popitem(last=False)
 
     async def check(self, token: str, claims: Mapping[str, Any]) -> None:
         s = self.settings
+        cache_key = _positive_cache_key(claims)
+        if self._cache_get(cache_key):
+            return
         try:
-            async with asyncio.timeout(s.IDENTITY_STATE_TIMEOUT_SECONDS):
-                async with self.slots:
-                    async with self.client.stream(
-                        "POST",
-                        s.IDENTITY_STATE_URL,
-                        headers={
-                            "Authorization": "Bearer " + s.IDENTITY_STATE_SECRET,
-                            "X-Service-Key-ID": s.IDENTITY_STATE_KEY_ID,
-                            "Accept-Encoding": "identity",
-                        },
-                        json={"token": token, "tenant_id": claims["tid"]},
-                    ) as response:
-                        if (
-                            response.headers.get("Content-Encoding", "identity")
-                            != "identity"
-                        ):
-                            raise ValueError("Compressed state response is unsupported")
-                        if (
-                            response.headers.get("Content-Type", "")
-                            .split(";", 1)[0]
-                            .strip()
-                            .lower()
-                            != "application/json"
-                        ):
-                            raise ValueError("JSON state response required")
-                        body = bytearray()
-                        async for chunk in response.aiter_bytes(chunk_size=4097):
-                            body.extend(chunk)
-                            if len(body) > 4096:
-                                raise ValueError("Oversize state response")
-                        result = unique_object(bytes(body))
-                        if (
-                            response.status_code == 401
-                            and result.keys() == {"active"}
-                            and result["active"] is False
-                        ):
-                            raise HTTPException(
-                                401,
-                                "Inactive access credential",
-                                headers={"WWW-Authenticate": "Bearer"},
-                            )
-                        if response.status_code != 200:
-                            raise ValueError(
-                                "State service unavailable or misconfigured"
-                            )
-                        for name in (
-                            "contract_ver",
-                            "tid",
-                            "sub",
-                            "sid",
-                            "jti",
-                            "pwdver",
-                            "auth_epoch",
-                        ):
-                            if (
-                                type(result.get(name)) is not type(claims[name])
-                                or result[name] != claims[name]
-                            ):
-                                raise ValueError("Mismatched state identity")
-                        now = time.time()
-                        if (
-                            result.get("active") is not True
-                            or type(result.get("checked_at")) is not int
-                            or not now - 5 <= result["checked_at"] <= now + 1
-                            or type(result.get("max_cache_seconds")) is not int
-                            or not 0 <= result["max_cache_seconds"] <= 15
-                        ):
-                            raise ValueError("Unknown or stale state")
+            for attempt in range(2):
+                try:
+                    async with asyncio.timeout(s.IDENTITY_STATE_TIMEOUT_SECONDS):
+                        async with self.slots:
+                            async with self.client.stream(
+                                "POST",
+                                s.IDENTITY_STATE_URL,
+                                headers={
+                                    "Authorization": "Bearer "
+                                    + s.IDENTITY_STATE_SECRET,
+                                    "X-Service-Key-ID": s.IDENTITY_STATE_KEY_ID,
+                                    "Accept-Encoding": "identity",
+                                },
+                                json={"token": token, "tenant_id": claims["tid"]},
+                            ) as response:
+                                if (
+                                    response.headers.get("Content-Encoding", "identity")
+                                    != "identity"
+                                ):
+                                    raise ValueError(
+                                        "Compressed state response is unsupported"
+                                    )
+                                if (
+                                    response.headers.get("Content-Type", "")
+                                    .split(";", 1)[0]
+                                    .strip()
+                                    .lower()
+                                    != "application/json"
+                                ):
+                                    raise ValueError("JSON state response required")
+                                body = bytearray()
+                                async for chunk in response.aiter_bytes(
+                                    chunk_size=4097
+                                ):
+                                    body.extend(chunk)
+                                    if len(body) > 4096:
+                                        raise ValueError("Oversize state response")
+                                result = unique_object(bytes(body))
+                                if (
+                                    response.status_code == 401
+                                    and result.keys() == {"active"}
+                                    and result["active"] is False
+                                ):
+                                    raise HTTPException(
+                                        401,
+                                        "Inactive access credential",
+                                        headers={"WWW-Authenticate": "Bearer"},
+                                    )
+                                if response.status_code != 200:
+                                    raise ValueError(
+                                        "State service unavailable or misconfigured"
+                                    )
+                                for name in (
+                                    "contract_ver",
+                                    "tid",
+                                    "sub",
+                                    "sid",
+                                    "jti",
+                                    "pwdver",
+                                    "auth_epoch",
+                                ):
+                                    if (
+                                        type(result.get(name)) is not type(claims[name])
+                                        or result[name] != claims[name]
+                                    ):
+                                        raise ValueError("Mismatched state identity")
+                                now = time.time()
+                                if (
+                                    result.get("active") is not True
+                                    or type(result.get("checked_at")) is not int
+                                    or not (
+                                        now - _CLOCK_SKEW_TOLERANCE_SECONDS
+                                        <= result["checked_at"]
+                                        <= now + _CLOCK_SKEW_TOLERANCE_SECONDS
+                                    )
+                                    or type(result.get("max_cache_seconds")) is not int
+                                    or not 0 <= result["max_cache_seconds"] <= 15
+                                ):
+                                    raise ValueError("Unknown or stale state")
+                                self._cache_set(cache_key, result["max_cache_seconds"])
+                                return
+                except httpx.ConnectTimeout:
+                    # Single bounded retry strictly on connect timeout for PaaS cold starts.
+                    if attempt == 0:
+                        continue
+                    raise
         except HTTPException:
+            self._positive_cache.pop(cache_key, None)
             raise
         except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
+            self._positive_cache.pop(cache_key, None)
             raise HTTPException(503, "Identity authority unavailable") from None
 
 

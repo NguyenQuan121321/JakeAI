@@ -6,23 +6,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { agentService } from "../services/agent.service";
 import { queryKeys } from "./query-keys";
 import { CACHE_POLICIES } from "../query-client";
-import type { CreateTaskRequest, CreateRunRequest, ApprovalDecision } from "../types/domain";
+import type { CreateTaskRequest, CreateRunRequest } from "../types/domain";
 
-export function usePendingApprovalsQuery() {
+export function useAgentRunsQuery(params?: {
+  limit?: number;
+  offset?: number;
+  status?: string;
+}) {
   return useQuery({
-    queryKey: queryKeys.agent.approvals(),
-    queryFn: () => agentService.listPendingApprovals(),
-    staleTime: CACHE_POLICIES.metrics.staleTime,
-    gcTime: CACHE_POLICIES.metrics.gcTime,
-  });
-}
-
-export function useAgentMetricsQuery() {
-  return useQuery({
-    queryKey: queryKeys.agent.metrics(),
-    queryFn: () => agentService.getMetrics(),
-    staleTime: CACHE_POLICIES.metrics.staleTime,
-    gcTime: CACHE_POLICIES.metrics.gcTime,
+    queryKey: [...queryKeys.agent.all, "runs", params ?? {}] as const,
+    queryFn: () => agentService.listRuns(params),
+    staleTime: CACHE_POLICIES.health.staleTime,
   });
 }
 
@@ -66,18 +60,6 @@ export function useStartRunMutation(taskId: string) {
       if (newRun.run_id) {
         queryClient.setQueryData(queryKeys.agent.run(taskId, newRun.run_id), newRun);
       }
-    },
-  });
-}
-
-export function useDecideApprovalMutation(taskId: string, runId: string, approvalId: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (decision: ApprovalDecision) =>
-      agentService.decideApproval(taskId, runId, approvalId, decision),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.agent.approvals() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.agent.run(taskId, runId) });
     },
   });
 }

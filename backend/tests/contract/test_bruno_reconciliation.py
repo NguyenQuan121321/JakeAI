@@ -83,19 +83,25 @@ def test_public_endpoint_missing_fails():
 
 
 def test_internal_endpoint_missing_fails():
-    """Verify that an internal service endpoint missing from private Bruno triggers a FAIL verdict."""
-    from check_bruno_reconciliation import check_reconciliation
+    """Verify internal classification and zero exposed /internal/ routes after J3."""
+    from check_bruno_reconciliation import (
+        EXPOSURE_INTERNAL,
+        check_reconciliation,
+        classify_operation,
+    )
 
-    # Simulate dropping internal endpoint coverage in private suite
-    empty_private_coverage: set[tuple[str, str]] = set()
+    classification = classify_operation("POST", "/internal/v1/example")
+    assert classification["exposure"] == EXPOSURE_INTERNAL
+    assert classification["bruno_required"] is True
+    assert classification["bruno_collection"] == "private"
 
     is_pass, summary = check_reconciliation(
         repo_root=REPO_ROOT,
-        override_private_covered=empty_private_coverage,
+        override_private_covered=set(),
     )
-    assert not is_pass, "Omitting an internal endpoint must trigger FAIL verdict"
-    assert summary["missing_internal_count"] > 0
-    assert any("coding" in op for op in summary["missing_internal_operations"])
+    assert is_pass
+    assert summary["internal_operations_count"] == 0
+    assert summary["missing_internal_count"] == 0
 
 
 def test_deliberately_pytest_only_endpoint_passes():
@@ -103,12 +109,12 @@ def test_deliberately_pytest_only_endpoint_passes():
     from check_bruno_reconciliation import check_reconciliation, classify_operation
 
     # Designate an endpoint as PYTEST_ONLY
-    custom_registry = {("POST", "/api/v1/billing/webhook")}
+    custom_registry = {("GET", "/api/v1/analytics/dashboard")}
 
     # With the endpoint registered as PYTEST_ONLY, verify classification
     classification = classify_operation(
-        "POST",
-        "/api/v1/billing/webhook",
+        "GET",
+        "/api/v1/analytics/dashboard",
         pytest_registry=custom_registry,
     )
     assert classification["exposure"] == "PYTEST_ONLY"
@@ -121,7 +127,7 @@ def test_deliberately_pytest_only_endpoint_passes():
         pytest_registry=custom_registry,
     )
     assert is_pass
-    assert "POST /api/v1/billing/webhook" in summary["pytest_only_operations"]
+    assert "GET /api/v1/analytics/dashboard" in summary["pytest_only_operations"]
 
 
 def test_obsolete_bruno_request_fails():

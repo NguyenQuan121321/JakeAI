@@ -17,21 +17,16 @@ Mandatory failure cases tested across FinOps subsystem:
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import uuid
-from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
 
-from app.core.config import get_settings
-from app.finops.budget import FinOpsBudgetManager, get_budget_manager
+from app.finops.budget import FinOpsBudgetManager
 from app.finops.ledger import FinOpsLedger
 from app.finops.models import FinOpsRecord, ReconciliationStatus
 from app.finops.reconciler import BillingReconciler
-from app.services.billing import PayOSBillingService
 
 
 @pytest_asyncio.fixture
@@ -128,50 +123,6 @@ class TestFinOpsGovernanceIntegration:
         assert denial is not None
         assert "exceeded" in denial.lower()
 
-    async def test_payos_webhook_signature_verification_and_budget_credit(self) -> None:
-        """Integration 3: PayOS webhook verifies HMAC-SHA256 and updates tenant quota."""
-        billing_service = PayOSBillingService()
-        settings = get_settings()
-        tenant_id = f"tenant-payos-{uuid.uuid4().hex[:8]}"
-
-        webhook_data: dict[str, Any] = {
-            "orderCode": 123456,
-            "amount": 2_000_000,  # Enterprise tier threshold
-            "description": f"JAKEAI {tenant_id} enterprise",
-            "accountNumber": "99998888",
-            "reference": "REF12345",
-            "transactionDateTime": "2024-09-15 10:00:00",
-            "currency": "VND",
-            "paymentLinkId": "link-123",
-            "code": "00",
-            "desc": "success",
-        }
-
-        # Calculate valid HMAC-SHA256 signature
-        sorted_keys = sorted(webhook_data.keys())
-        sign_string = "&".join(f"{k}={webhook_data[k]}" for k in sorted_keys)
-        expected_sig = hmac.new(
-            settings.PAYOS_CHECKSUM_KEY.encode("utf-8"),
-            sign_string.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-
-        # 1. Verify valid signature
-        is_valid = billing_service.verify_signature(webhook_data, expected_sig)
-        assert is_valid is True
-
-        # 2. Process verified payment webhook
-        payload = {"data": webhook_data, "signature": expected_sig}
-        result = await billing_service.process_payment_webhook(payload)
-        assert result["status"] == "success"
-        assert result["tenant_id"] == tenant_id
-        assert result["tier"] == "enterprise"
-
-        # 3. Verify budget manager quota provisioned to Enterprise (50,000,000 tokens)
-        budget_mgr = get_budget_manager()
-        quota = await budget_mgr.get_token_quota(tenant_id)
-        assert quota == 50_000_000
-
     async def test_ledger_immutable_recording_and_reconciliation(self) -> None:
         """Integration 4: Ledger stores sanitized records, Reconciler tracks billing truth."""
         ledger = FinOpsLedger()
@@ -196,7 +147,7 @@ class TestFinOpsGovernanceIntegration:
                 "client_ip": "1.2.3.4",
             },
         )
-        saved_rec = ledger.record(rec)
+        saved_rec = await ledger.record(rec)
 
         # Sensitive keys stripped from ledger metadata
         assert "api_key" not in saved_rec.metadata
@@ -243,15 +194,6 @@ class TestFinOpsMandatoryFailureCases:
         tenant_id = "ten-fin-neg"
         with pytest.raises(ValueError):
             await budget_manager.reserve_budget(tenant_id, estimated_tokens=-500)
-
-    async def test_failure_case_3_malformed_response_signature(self) -> None:
-        """Failure Case 3: Tampered or invalid webhook signature rejected fail-closed."""
-        billing = PayOSBillingService()
-        data = {"orderCode": 999, "amount": 100000}
-        bad_sig = "invalid_tampered_signature_hex_12345"
-
-        is_valid = billing.verify_signature(data, bad_sig)
-        assert is_valid is False
 
     async def test_failure_case_4_connection_failure(self) -> None:
         """Failure Case 4: Redis connection failure during reservation caught cleanly."""

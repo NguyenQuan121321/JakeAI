@@ -22,7 +22,7 @@ import pytest
 from app.optimizer.bpe_tokenizer import BPETokenizer
 from app.optimizer.context_optimizer import ContextOptimizer
 from app.optimizer.contracts import OptimizationLevel
-from app.optimizer.cross_tier_pipeline import CrossTierPipeline
+from app.optimizer.prompt_compiler import PromptCompiler
 
 # --------------------------------------------------------------------------
 # Golden Dataset Artifacts
@@ -91,17 +91,58 @@ class DatabasePool:
 """
 
 
+class _DirectPipeline:
+    """Thin replacement for removed CrossTierPipeline using canonical J2 modules."""
+
+    def __init__(self) -> None:
+        self.context_optimizer = ContextOptimizer()
+        self.tokenizer = BPETokenizer()
+        self.compiler = PromptCompiler()
+
+    async def process(
+        self,
+        *,
+        system_instruction: str,
+        user_query: str,
+        dynamic_context: str = "",
+        model: str = "gpt-4o",
+    ):
+        from types import SimpleNamespace
+
+        opt = self.context_optimizer.optimize_dynamic_context(
+            dynamic_context=dynamic_context,
+            user_query=user_query,
+        )
+        compiled = self.compiler.compile(
+            system_instruction=system_instruction,
+            dynamic_context=opt.content,
+            user_query=user_query,
+        )
+        raw_t = self.tokenizer.count_tokens(dynamic_context, model=model)
+        opt_t = self.tokenizer.count_tokens(opt.content, model=model)
+        removed = max(0, raw_t - opt_t)
+        ratio = (removed / raw_t) if raw_t > 0 else 0.0
+        return SimpleNamespace(
+            optimized_context=opt,
+            compiled_prompt=compiled,
+            token_metrics=SimpleNamespace(
+                raw_tokens=raw_t,
+                optimized_tokens=opt_t,
+                removed_tokens=removed,
+                reduction_ratio=ratio,
+            ),
+            fallback_used=opt.fallback_used,
+        )
+
+
 @pytest.fixture
-def cross_tier_pipeline() -> CrossTierPipeline:
-    return CrossTierPipeline(
-        context_optimizer=ContextOptimizer(),
-        tokenizer=BPETokenizer(),
-    )
+def cross_tier_pipeline() -> _DirectPipeline:
+    return _DirectPipeline()
 
 
 @pytest.mark.asyncio
 async def test_task_a_bug_fix_preserves_implementation(
-    cross_tier_pipeline: CrossTierPipeline,
+    cross_tier_pipeline: _DirectPipeline,
 ) -> None:
     """Task A (Bug Fix): Conservative mode preserves full code logic so bug can be fixed."""
     query = "Fix the bug in calculate_cart_discount where coupon discount is inverted"
@@ -136,7 +177,7 @@ async def test_task_a_bug_fix_preserves_implementation(
 
 @pytest.mark.asyncio
 async def test_task_b_authentication_preserves_security_checks(
-    cross_tier_pipeline: CrossTierPipeline,
+    cross_tier_pipeline: _DirectPipeline,
 ) -> None:
     """Task B (Authentication): Security checks, HMAC comparison, error raises are preserved."""
     query = "Update authentication service to support MFA tokens"
@@ -164,7 +205,7 @@ async def test_task_b_authentication_preserves_security_checks(
 
 @pytest.mark.asyncio
 async def test_task_c_cross_file_refactor_preserves_interfaces(
-    cross_tier_pipeline: CrossTierPipeline,
+    cross_tier_pipeline: _DirectPipeline,
 ) -> None:
     """Task C (Cross-File Refactor): Preserves models and type contracts across files."""
     query = "Refactor OrderRequest schema to add currency field"
@@ -185,7 +226,7 @@ async def test_task_c_cross_file_refactor_preserves_interfaces(
 
 @pytest.mark.asyncio
 async def test_task_d_architecture_analysis_aggressive_skeletonization(
-    cross_tier_pipeline: CrossTierPipeline,
+    cross_tier_pipeline: _DirectPipeline,
 ) -> None:
     """Task D (Architecture Query): Aggressive skeletonization safely reduces tokens without losing structure."""
     query = "Where is routing implemented and what is the system architecture overview?"
@@ -214,7 +255,7 @@ async def test_task_d_architecture_analysis_aggressive_skeletonization(
 
 @pytest.mark.asyncio
 async def test_performance_and_finops_benchmark(
-    cross_tier_pipeline: CrossTierPipeline,
+    cross_tier_pipeline: _DirectPipeline,
 ) -> None:
     """Benchmark execution latency, token reduction, and total FinOps cost effectiveness."""
     t0 = time.perf_counter()

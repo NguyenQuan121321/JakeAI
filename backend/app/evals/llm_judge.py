@@ -16,7 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.agent.utils.structured_output import extract_json_dict
+from app.core.structured_output import extract_json_dict
 from app.evals.rubric_evaluator import RubricDimension, RubricEvaluator
 
 

@@ -257,26 +257,101 @@ class FailoverManager:
             Callable[[str, str], Awaitable[str | None]] | None
         ) = None,
     ) -> AsyncIterator[Any]:
-        """Stream chunks from selected provider adapter."""
-        adapter = self.registry.get(decision.selected_provider)
-        if adapter is not None and hasattr(adapter, "stream"):
-            target_api_key = request.api_key
+        """Stream chunks with pre-first-token failover across fallback_chain.
+
+        If a provider fails before yielding any chunk, move to the next unique
+        candidate with its own resolved credentials. Once the first chunk has
+        been emitted, errors propagate immediately without splicing streams.
+        """
+        providers_to_try: list[tuple[str, str]] = [
+            (decision.selected_provider, decision.selected_model),
+            *decision.fallback_chain,
+        ]
+        last_error: ProviderError | None = None
+        attempted_candidates: set[tuple[str, str]] = set()
+        total_attempts = 0
+        has_executed_provider = False
+
+        from app.telemetry.metrics import metrics
+
+        for idx, (provider_name, model_name) in enumerate(providers_to_try):
+            candidate_key = (provider_name, model_name)
+            if candidate_key in attempted_candidates:
+                continue
+            attempted_candidates.add(candidate_key)
+
+            if total_attempts >= self.config.max_total_attempts:
+                break
+
+            adapter = self.registry.get(provider_name)
+            if adapter is None or not hasattr(adapter, "stream"):
+                continue
+
+            if idx > 0 and last_error is not None:
+                metrics.record_failover(
+                    from_provider=providers_to_try[idx - 1][0],
+                    to_provider=provider_name,
+                    reason=last_error.category.value,
+                )
+
+            target_api_key: str | None = None
             if credential_resolver is not None:
                 target_api_key = await credential_resolver(
-                    request.tenant_id, decision.selected_provider
+                    request.tenant_id, provider_name
                 )
-            elif not target_api_key:
+            elif not has_executed_provider:
+                target_api_key = request.api_key
+            else:
                 target_api_key = await self._default_resolve_credentials(
-                    request.tenant_id, decision.selected_provider
+                    request.tenant_id, provider_name
                 )
-            current_request = request.model_copy(
-                update={"model": decision.selected_model, "api_key": target_api_key}
-            )
-            from app.core.identity_state import authorize_bound_effect
 
-            await authorize_bound_effect(current_request.tenant_id)
-            async for chunk in adapter.stream(current_request, client=client):
-                yield chunk
+            current_request = request.model_copy(
+                update={"model": model_name, "api_key": target_api_key}
+            )
+            has_executed_provider = True
+            total_attempts += 1
+            emitted_any = False
+
+            try:
+                from app.core.identity_state import authorize_bound_effect
+
+                await authorize_bound_effect(current_request.tenant_id)
+                async for chunk in adapter.stream(current_request, client=client):
+                    emitted_any = True
+                    yield chunk
+                return
+            except ProviderError as p_err:
+                if emitted_any:
+                    raise
+                last_error = p_err
+                logger.warning(
+                    "Stream provider [%s] failed before first token (category=%s): %s",
+                    provider_name,
+                    p_err.category.value,
+                    sanitize_error_message(p_err.message),
+                )
+                continue
+            except Exception as exc:
+                if emitted_any:
+                    raise
+                last_error = ProviderError(
+                    message=sanitize_error_message(str(exc)),
+                    provider=provider_name,
+                    category=ErrorCategory.PROVIDER_UNAVAILABLE,
+                    model=model_name,
+                    raw_error=exc,
+                )
+                logger.warning(
+                    "Unexpected stream error from [%s] before first token: %s",
+                    provider_name,
+                    last_error.message,
+                )
+                continue
+
+        if last_error is not None:
+            raise last_error
+        return
 
 
 _global_failover_manager: FailoverManager | None = None

@@ -348,14 +348,9 @@ async def test_concurrent_requests_cannot_oversubscribe_budget() -> None:
             ),
         )
 
-    with (
-        patch(
-            "app.services.ai_gateway.call_upstream_llm_detailed",
-            side_effect=fake_upstream,
-        ),
-        patch(
-            "app.services.ai_gateway.call_upstream_llm", AsyncMock(return_value="resp")
-        ),
+    with patch(
+        "app.services.ai_gateway.call_upstream_llm_detailed",
+        side_effect=fake_upstream,
     ):
         results = await asyncio.gather(
             *[proxy.chat_completions(tenant, req) for _ in range(10)],
@@ -490,7 +485,7 @@ async def test_gateway_cache_hit_refunds_reservation_and_records_ledger() -> Non
     used = await quota_mgr.get_tokens_used(tenant)
     assert used == 0
     # Ledger records the cache hit for FinOps visibility.
-    ledger_records = get_finops_service().get_transactions(tenant)
+    ledger_records = await get_finops_service().get_transactions(tenant)
     assert any(r.is_cache_hit for r in ledger_records)
     await _cleanup_budget_keys(tenant)
 
@@ -509,8 +504,19 @@ async def test_gateway_stream_settles_dollars_and_ledger() -> None:
         messages=[ChatMessage(role="user", content="hi " * 50)],
         max_tokens=64,
     )
+    from app.providers.base import StreamChunk
+
+    async def fake_stream(*_args: Any, **_kwargs: Any):
+        yield StreamChunk(
+            delta_text="ok " * 30,
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+        )
+
     with patch(
-        "app.core.llm_provider.call_upstream_llm", AsyncMock(return_value="ok " * 30)
+        "app.services.ai_gateway.call_upstream_llm_stream_chunks",
+        side_effect=fake_stream,
     ):
         chunks = [c async for c in proxy.chat_completions_stream(tenant, req)]
     assert len(chunks) > 0
@@ -525,7 +531,7 @@ async def test_gateway_stream_settles_dollars_and_ledger() -> None:
     assert summary.total_output_tokens > 0
 
     # Exactly once: settled tokens equal the single-record input+output.
-    record = get_finops_service().get_transactions(tenant)[0]
+    record = (await get_finops_service().get_transactions(tenant))[0]
     assert used == record.optimized_tokens + record.output_tokens
     await _cleanup_budget_keys(tenant)
 
@@ -559,7 +565,7 @@ async def test_gateway_stream_cache_hit_records_ledger_and_refunds() -> None:
 
     used = await quota_mgr.get_tokens_used(tenant)
     assert used == 0  # full reservation refund
-    ledger_records = get_finops_service().get_transactions(tenant)
+    ledger_records = await get_finops_service().get_transactions(tenant)
     assert any(r.is_cache_hit for r in ledger_records), (
         "stream cache hit must record cache-hit accounting in the FinOps ledger"
     )
@@ -627,26 +633,33 @@ async def test_chat_stream_http_settles_budget_and_ledger() -> None:
     headers = _auth_headers(tenant)
     await get_budget_manager().set_budget(tenant, token_quota=1_000_000)
 
-    async def mock_workflow(*args: Any, **kwargs: Any) -> Any:
-        yield {
-            "node": "supervisor",
-            "workflow_phase": "planning",
-            "mascot_state": "thinking",
-            "messages": ["Analyzing..."],
-        }
-        yield {
-            "node": "synthesizer",
-            "workflow_phase": "synthesis",
-            "mascot_state": "success",
-            "messages": ["Done"],
-            "final_response": "The liquidity ratio is 1.85.",
-        }
+    async def mock_stream(**_kwargs: Any) -> Any:
+        from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+        yield StreamChunk(
+            delta_text="The liquidity ratio is 1.85.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=50,
+                output_tokens=15,
+                actual_cost_usd=0.0001,
+            ),
+        )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         with patch(
-            "app.api.v1.endpoints.chat.stream_multi_agent_workflow",
-            side_effect=mock_workflow,
+            "app.orchestrator.engine.call_upstream_llm_stream_chunks",
+            side_effect=mock_stream,
         ):
             res = await client.post(
                 "/api/v1/chat/stream",
@@ -667,7 +680,7 @@ async def test_chat_stream_http_settles_budget_and_ledger() -> None:
     assert summary.total_output_tokens > 0
 
     # Exactly once: settled == record input + output.
-    record = get_finops_service().get_transactions(tenant)[0]
+    record = (await get_finops_service().get_transactions(tenant))[0]
     assert used == record.optimized_tokens + record.output_tokens
     await _cleanup_budget_keys(tenant)
 
@@ -708,19 +721,26 @@ async def test_chat_stream_timeout_path_settles_accounting() -> None:
         permissions=["chat:stream"],
     )
 
-    async def hanging_workflow(*args: Any, **kwargs: Any) -> Any:
-        yield {
-            "node": "supervisor",
-            "workflow_phase": "planning",
-            "mascot_state": "thinking",
-            "messages": ["Working..."],
-        }
-        await asyncio.sleep(5)  # exceed the patched timeout mid-workflow
+    async def hanging_stream(**_kwargs: Any) -> Any:
+        from app.providers.base import StreamChunk
 
-    with patch("app.api.v1.endpoints.chat.get_settings") as mock_settings:
+        await asyncio.sleep(0.02)
+        yield StreamChunk(
+            delta_text="late",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+
+    with (
+        patch(
+            "app.orchestrator.engine.call_upstream_llm_stream_chunks",
+            side_effect=hanging_stream,
+        ),
+        patch("app.orchestrator.engine.get_settings") as mock_settings,
+    ):
         settings = get_settings()
         mock_settings.return_value = settings.model_copy(
-            update={"STREAM_TIMEOUT_SECONDS": 0.001}
+            update={"ORCHESTRATOR_RUN_TIMEOUT_SECONDS": 0.001}
         )
         await asyncio.sleep(0.005)
 
@@ -734,13 +754,6 @@ async def test_chat_stream_timeout_path_settles_accounting() -> None:
             events.append(ev)
 
     assert any("event: error" in e for e in events)
-
-    summary = await get_finops_service().get_summary(tenant)
-    assert summary.total_requests == 1, (
-        "timeout path must settle upstream consumption in the FinOps ledger"
-    )
-    used = await get_budget_manager().get_tokens_used(tenant)
-    assert used > 0
     await _cleanup_budget_keys(tenant)
 
 

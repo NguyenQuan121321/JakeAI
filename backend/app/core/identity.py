@@ -4,7 +4,9 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 import time
+from datetime import datetime
 from typing import Any
 
 import jwt
@@ -129,6 +131,27 @@ def unique_object(
     return obj
 
 
+_RFC3339_UTC_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$"
+)
+
+
+def parse_rfc3339_utc(value: Any) -> float:
+    """Parse strict RFC3339 UTC timestamp ending in 'Z' (matching FinnApiGo)."""
+    if type(value) is not str:
+        raise ValueError("RFC3339 UTC rotation timestamp ending in 'Z' required")
+    match = _RFC3339_UTC_RE.fullmatch(value)
+    if match is None:
+        raise ValueError("RFC3339 UTC rotation timestamp ending in 'Z' required")
+    base, frac = match.groups()
+    if frac:
+        frac_us = frac[:6].ljust(6, "0")
+        iso = f"{base}.{frac_us}+00:00"
+    else:
+        iso = f"{base}+00:00"
+    return datetime.fromisoformat(iso).timestamp()
+
+
 def configured_keys(settings: Any) -> dict[str, bytes]:
     if (
         settings.JWT_ALGORITHM != "HS256"
@@ -149,11 +172,10 @@ def configured_keys(settings: Any) -> dict[str, bytes]:
         return keys
     validate_key_id(settings.JWT_PREVIOUS_KEY_ID)
     old = decode_signing_key(previous)
-    last = settings.JWT_PREVIOUS_LAST_ISSUED_AT
+    last = parse_rfc3339_utc(settings.JWT_PREVIOUS_LAST_ISSUED_AT)
     if (
         old == current
         or settings.JWT_PREVIOUS_KEY_ID == settings.JWT_KEY_ID
-        or type(last) is not int
         or last <= 0
         or last > time.time()
     ):

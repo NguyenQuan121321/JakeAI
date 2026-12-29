@@ -1,11 +1,10 @@
-"""Tenant Budget & Quota Governance Engine for Phase 05 AI FinOps.
+"""Tenant Budget & Quota Governance Engine backed by PostgreSQL + Redis hot counters.
 
-Governs multi-tenant token quotas and dollar budgets:
-- Distinct from physical token optimization (governance vs compression).
-- Pre-flight budget check with soft warning (80%) and hard suspension (100%).
-- Supports dual token quota and USD dollar budget ceilings.
-- Post-inference settlement atomic ledger updates.
-- Thread-safe in-memory store with async Redis backing when available.
+- PostgreSQL tenant_budgets is the authoritative Source of Truth for limits.
+- PostgreSQL finops_ledger is the authoritative Source of Truth for usage:
+  Redis holds ephemeral hot monthly counters and rebuilds them from SQL on miss.
+- Atomic Lua reservation prevents concurrent oversubscription across workers.
+- Decimal arithmetic is used for all DB cost hydration and persistence.
 """
 
 from __future__ import annotations
@@ -16,9 +15,17 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
-from app.core.redis_client import acquire_redis_client
+from app.core.redis_client import (
+    acquire_redis_client,
+    is_client_bound_to_current_loop,
+    is_mock_redis_client,
+)
+from app.db.repositories.finops_repo import FinOpsRepository
+from app.db.session import get_db_session
 from app.finops.models import TenantBudget
 
 logger = logging.getLogger(__name__)
@@ -56,8 +63,7 @@ return {1, tostring(tok_used + est_tokens), tostring(tok_limit), tostring(dol_sp
 
 # Replace a reservation with actual usage in one atomic step (delta can be
 # negative: refunds the unused part of the reservation). The per-reservation
-# marker (KEYS[3], SET NX) makes the adjustment exactly-once: a repeated
-# finalize of the same reservation is a no-op, never a double refund/charge.
+# marker (KEYS[3], SET NX) makes the adjustment exactly-once.
 _FINALIZE_LUA = """
 local applied = redis.call('SET', KEYS[3], '1', 'NX', 'EX', 86400)
 if applied then
@@ -70,14 +76,7 @@ return {tostring(redis.call('GET', KEYS[1]) or '0'), tostring(redis.call('GET', 
 
 @dataclass(frozen=True)
 class QuotaReservation:
-    """Handle for an atomically reserved slice of a tenant's budget.
-
-    The reserved tokens/dollars are already included in the usage counters;
-    finalize_reservation() replaces them with actual consumption (refund on
-    the difference), exactly once per reservation id. A reservation that is
-    never finalized stays counted, which is the conservative direction for
-    quota governance.
-    """
+    """Handle for an atomically reserved slice of a tenant's budget."""
 
     tenant_id: str
     period: str
@@ -96,33 +95,135 @@ class FinOpsBudgetManager:
         self._memory_token_usage: dict[str, int] = {}
         self._memory_dollar_spent: dict[str, float] = {}
         self._memory_tokens_saved: dict[str, int] = {}
-        # Reservation ids already finalized (exactly-once marker, memory mode).
         self._finalized_reservations: set[str] = set()
-        # Guards the in-memory check-and-increment critical sections of
-        # reserve/finalize/settle when running without Redis.
         self._memory_lock = threading.Lock()
         self.redis_client: Any | None = None
         self._redis_available = True
+        self._redis_retry_after: float = 0.0
+        self._redis_cooldown_seconds: float = 30.0
 
     async def _get_redis(self) -> Any | None:
-        """Lazily initialize Redis connection with fast ping check."""
+        """Lazily initialize Redis connection with bounded retry cooldown."""
         if self.redis_client is not None:
-            return self.redis_client
-        if not self._redis_available:
+            if is_mock_redis_client(self.redis_client) or not hasattr(
+                self.redis_client, "connection_pool"
+            ):
+                return self.redis_client
+            if not is_client_bound_to_current_loop(self.redis_client):
+                self.redis_client = None
+            else:
+                return self.redis_client
+        now = time.monotonic()
+        if not self._redis_available and now < self._redis_retry_after:
             return None
         client = await acquire_redis_client()
         if client is None:
             self._redis_available = False
+            self._redis_retry_after = now + self._redis_cooldown_seconds
             return None
+        self._redis_available = True
+        self._redis_retry_after = 0.0
         self.redis_client = client
         return client
 
-    def _get_period_key(self) -> str:
-        """Current monthly billing period: YYYY-MM."""
-        return time.strftime("%Y-%m")
+    @staticmethod
+    def _get_period_key() -> str:
+        """Current monthly billing period: YYYY-MM in UTC."""
+        return datetime.now(UTC).strftime("%Y-%m")
+
+    async def _load_budget_from_db(
+        self, tenant_id: str
+    ) -> tuple[int, Decimal, float] | None:
+        """Read authoritative budget limits from PostgreSQL tenant_budgets."""
+        try:
+            async with get_db_session() as session:
+                repo = FinOpsRepository(session)
+                row = await repo.get_budget(tenant_id)
+            if row is None:
+                return None
+            return (
+                int(row.monthly_token_limit),
+                Decimal(str(row.monthly_budget_usd)),
+                round(int(row.soft_warn_pct) / 100.0, 4),
+            )
+        except Exception as exc:
+            logger.debug(
+                "DB budget read skipped for %s: %s", tenant_id, type(exc).__name__
+            )
+            return None
+
+    async def _load_usage_from_db(
+        self, tenant_id: str, period: str
+    ) -> tuple[int, Decimal] | None:
+        """Aggregate authoritative monthly usage from PostgreSQL finops_ledger."""
+        try:
+            async with get_db_session() as session:
+                repo = FinOpsRepository(session)
+                return await repo.aggregate_monthly_usage(tenant_id, period)
+        except Exception as exc:
+            logger.debug(
+                "DB usage aggregate skipped for %s/%s: %s",
+                tenant_id,
+                period,
+                type(exc).__name__,
+            )
+            return None
+
+    async def _hydrate_redis_from_db(
+        self, tenant_id: str, period: str, redis: Any
+    ) -> None:
+        """Rebuild missing Redis hot limit/usage keys from PostgreSQL source of truth."""
+        if is_mock_redis_client(redis) or not hasattr(redis, "connection_pool"):
+            return
+        try:
+            tok_key = f"finops:usage:tokens:{tenant_id}:{period}"
+            dol_key = f"finops:usage:dollars:{tenant_id}:{period}"
+            lim_tok_key = f"finops:limit:tokens:{tenant_id}"
+            lim_dol_key = f"finops:limit:dollars:{tenant_id}"
+            lim_warn_key = f"finops:limit:warn_pct:{tenant_id}"
+
+            if await redis.get(lim_tok_key) is None:
+                db_budget = await self._load_budget_from_db(tenant_id)
+                if db_budget is not None:
+                    tok_lim, dol_lim, warn_pct = db_budget
+                    await redis.set(lim_tok_key, str(tok_lim), nx=True)
+                    await redis.set(lim_dol_key, str(dol_lim), nx=True)
+                    await redis.set(lim_warn_key, str(warn_pct), nx=True)
+
+            if await redis.get(tok_key) is None:
+                db_usage = await self._load_usage_from_db(tenant_id, period)
+                if db_usage is not None:
+                    used_tokens, used_cost = db_usage
+                    await redis.set(tok_key, str(used_tokens), nx=True)
+                    await redis.set(dol_key, str(used_cost), nx=True)
+        except Exception as exc:
+            logger.debug("Redis hydration from SQL failed: %s", type(exc).__name__)
+
+    async def _hydrate_memory_from_db(self, tenant_id: str, period: str) -> None:
+        """Populate in-memory fallback caches from PostgreSQL when uncached."""
+        if tenant_id not in self._memory_token_limits:
+            db_budget = await self._load_budget_from_db(tenant_id)
+            if db_budget is not None:
+                tok_lim, dol_lim, warn_pct = db_budget
+                with self._memory_lock:
+                    self._memory_token_limits.setdefault(tenant_id, tok_lim)
+                    self._memory_dollar_limits.setdefault(tenant_id, float(dol_lim))
+                    self._memory_warning_thresholds.setdefault(tenant_id, warn_pct)
+
+        t_key = f"{tenant_id}:{period}"
+        if t_key not in self._memory_token_usage:
+            db_usage = await self._load_usage_from_db(tenant_id, period)
+            if db_usage is not None:
+                used_tokens, used_cost = db_usage
+                with self._memory_lock:
+                    self._memory_token_usage.setdefault(t_key, used_tokens)
+                    self._memory_dollar_spent.setdefault(t_key, float(used_cost))
 
     async def get_token_quota(self, tenant_id: str) -> int:
-        """Retrieve token quota limit for tenant."""
+        """Retrieve authoritative monthly token quota limit for tenant."""
+        db_budget = await self._load_budget_from_db(tenant_id)
+        if db_budget is not None:
+            return db_budget[0]
         redis = await self._get_redis()
         if redis is not None:
             try:
@@ -134,7 +235,10 @@ class FinOpsBudgetManager:
         return self._memory_token_limits.get(tenant_id, DEFAULT_MONTHLY_TOKEN_QUOTA)
 
     async def get_dollar_budget(self, tenant_id: str) -> float | None:
-        """Retrieve optional dollar budget ceiling for tenant in USD."""
+        """Retrieve authoritative monthly dollar budget ceiling for tenant in USD."""
+        db_budget = await self._load_budget_from_db(tenant_id)
+        if db_budget is not None:
+            return float(db_budget[1])
         redis = await self._get_redis()
         if redis is not None:
             try:
@@ -147,6 +251,9 @@ class FinOpsBudgetManager:
 
     async def get_warning_threshold(self, tenant_id: str) -> float:
         """Retrieve soft alert warning threshold ratio (default 0.80)."""
+        db_budget = await self._load_budget_from_db(tenant_id)
+        if db_budget is not None:
+            return db_budget[2]
         redis = await self._get_redis()
         if redis is not None:
             try:
@@ -162,12 +269,14 @@ class FinOpsBudgetManager:
         p = period or self._get_period_key()
         redis = await self._get_redis()
         if redis is not None:
+            await self._hydrate_redis_from_db(tenant_id, p, redis)
             try:
                 val = await redis.get(f"finops:usage:tokens:{tenant_id}:{p}")
-                if val:
+                if val is not None:
                     return int(val)
             except Exception as exc:
                 logger.debug("Redis read token usage failed: %s", exc)
+        await self._hydrate_memory_from_db(tenant_id, p)
         return self._memory_token_usage.get(f"{tenant_id}:{p}", 0)
 
     async def get_dollars_spent(
@@ -177,12 +286,14 @@ class FinOpsBudgetManager:
         p = period or self._get_period_key()
         redis = await self._get_redis()
         if redis is not None:
+            await self._hydrate_redis_from_db(tenant_id, p, redis)
             try:
                 val = await redis.get(f"finops:usage:dollars:{tenant_id}:{p}")
-                if val:
+                if val is not None:
                     return float(val)
             except Exception as exc:
                 logger.debug("Redis read dollar spent failed: %s", exc)
+        await self._hydrate_memory_from_db(tenant_id, p)
         return self._memory_dollar_spent.get(f"{tenant_id}:{p}", 0.0)
 
     async def check_budget(
@@ -191,25 +302,19 @@ class FinOpsBudgetManager:
         estimated_tokens: int = 100,
         estimated_cost_usd: float = 0.0,
     ) -> tuple[bool, str | None]:
-        """Pre-flight governance check before LLM execution.
-
-        Returns:
-            (is_allowed: bool, message: str | None)
-        """
+        """Pre-flight governance check before LLM execution."""
         token_limit = await self.get_token_quota(tenant_id)
         tokens_used = await self.get_tokens_used(tenant_id)
         dollar_limit = await self.get_dollar_budget(tenant_id)
         dollar_spent = await self.get_dollars_spent(tenant_id)
         warn_threshold = await self.get_warning_threshold(tenant_id)
 
-        # 1. Hard suspension on token quota exceeded
         if tokens_used + estimated_tokens > token_limit:
             return (
                 False,
                 f"Monthly token quota exceeded ({tokens_used}/{token_limit} tokens). Request suspended.",
             )
 
-        # 2. Hard suspension on dollar budget exceeded (if configured)
         if dollar_limit is not None and (
             dollar_spent + estimated_cost_usd > dollar_limit
         ):
@@ -218,7 +323,6 @@ class FinOpsBudgetManager:
                 f"Monthly dollar budget exceeded (${dollar_spent:.4f}/${dollar_limit:.2f} USD). Request suspended.",
             )
 
-        # 3. Soft alerts at warning threshold (e.g. 80%)
         token_ratio = (tokens_used / token_limit) if token_limit > 0 else 1.0
         dollar_ratio = (
             (dollar_spent / dollar_limit) if dollar_limit and dollar_limit > 0 else 0.0
@@ -239,17 +343,7 @@ class FinOpsBudgetManager:
         estimated_tokens: int,
         estimated_cost_usd: float = 0.0,
     ) -> tuple[QuotaReservation | None, str | None]:
-        """Atomically check and reserve budget before inference (R-LOGIC-03).
-
-        Combines the pre-flight hard-stop check and the usage increment into a
-        single atomic operation (Lua script against Redis, or a lock-guarded
-        critical section against the in-memory store), so concurrent requests
-        sharing a budget cannot all pass a stale check and oversubscribe it.
-
-        Returns:
-            (reservation, None) on success — usage counters already include the
-            reservation; (None, denial_message) when the hard stop triggers.
-        """
+        """Atomically check and reserve budget before inference."""
         if estimated_tokens < 0 or estimated_cost_usd < 0:
             raise ValueError("Reservation estimates must be non-negative")
 
@@ -257,6 +351,7 @@ class FinOpsBudgetManager:
         redis = await self._get_redis()
 
         if redis is not None:
+            await self._hydrate_redis_from_db(tenant_id, period, redis)
             try:
                 result = await redis.eval(
                     _RESERVE_LUA,
@@ -278,12 +373,15 @@ class FinOpsBudgetManager:
                 logger.warning(
                     "Redis reservation failed, falling back to memory: %s", exc
                 )
+                if not is_mock_redis_client(redis):
+                    self.redis_client = None
+                    self._redis_available = False
+                    self._redis_retry_after = (
+                        time.monotonic() + self._redis_cooldown_seconds
+                    )
                 redis = None
             else:
                 if not allowed:
-                    # '-1' is the Lua sentinel for "no dollar limit configured"
-                    # (token-quota denial); map it to None so the denial message
-                    # names the constraint that actually fired.
                     return None, self._denial_message(
                         tok_used,
                         tok_limit,
@@ -306,8 +404,7 @@ class FinOpsBudgetManager:
                     None,
                 )
 
-        # In-memory fallback: no awaits inside the locked section, so the
-        # check-and-increment is atomic under the asyncio event loop.
+        await self._hydrate_memory_from_db(tenant_id, period)
         t_key = f"{tenant_id}:{period}"
         with self._memory_lock:
             tok_limit = self._memory_token_limits.get(
@@ -349,13 +446,7 @@ class FinOpsBudgetManager:
         actual_tokens: int,
         actual_cost_usd: float,
     ) -> tuple[int, float]:
-        """Replace a reservation with actual consumption (R-LOGIC-03).
-
-        Adjusts the usage counters by (actual - reserved) in one exactly-once
-        step; a negative delta refunds the unused reservation share. Repeated
-        finalize calls for the same reservation are no-ops (never a double
-        refund/charge).
-        """
+        """Replace a reservation with actual consumption exactly once."""
         if actual_tokens < 0 or actual_cost_usd < 0:
             raise ValueError("Finalized usage must be non-negative")
 
@@ -378,6 +469,12 @@ class FinOpsBudgetManager:
                 return int(result[0]), float(result[1])
             except Exception as exc:
                 logger.warning("Redis finalize failed, falling back to memory: %s", exc)
+                if not is_mock_redis_client(redis):
+                    self.redis_client = None
+                    self._redis_available = False
+                    self._redis_retry_after = (
+                        time.monotonic() + self._redis_cooldown_seconds
+                    )
 
         t_key = f"{reservation.tenant_id}:{period}"
         with self._memory_lock:
@@ -387,8 +484,6 @@ class FinOpsBudgetManager:
                 new_dollars = round(
                     self._memory_dollar_spent.get(t_key, 0.0) + delta_cost, 6
                 )
-                # A settlement must never fabricate a negative balance, even
-                # if the reservation bookkeeping was tampered with.
                 self._memory_token_usage[t_key] = max(0, new_tokens)
                 self._memory_dollar_spent[t_key] = max(0.0, new_dollars)
             return (
@@ -455,8 +550,8 @@ class FinOpsBudgetManager:
         period = self._get_period_key()
         redis = await self._get_redis()
 
-        # Update Tokens
         if redis is not None:
+            await self._hydrate_redis_from_db(tenant_id, period, redis)
             with contextlib.suppress(Exception):
                 await redis.incrby(
                     f"finops:usage:tokens:{tenant_id}:{period}", billed_tokens
@@ -465,6 +560,7 @@ class FinOpsBudgetManager:
                     f"finops:usage:dollars:{tenant_id}:{period}", billed_cost_usd
                 )
 
+        await self._hydrate_memory_from_db(tenant_id, period)
         t_key = f"{tenant_id}:{period}"
         with self._memory_lock:
             new_tokens = self._memory_token_usage.get(t_key, 0) + billed_tokens
@@ -517,33 +613,49 @@ class FinOpsBudgetManager:
         token_quota: int | None = None,
         dollar_budget_usd: float | None = None,
         warning_threshold: float | None = None,
+        *,
+        updated_by: str | None = None,
     ) -> TenantBudget:
-        """Update quota or budget configuration for a tenant."""
+        """Persist authoritative budget limits in PostgreSQL, then sync Redis."""
+        soft_warn_pct = (
+            max(1, min(100, round(warning_threshold * 100)))
+            if warning_threshold is not None
+            else None
+        )
+        dollar_dec = (
+            Decimal(str(round(dollar_budget_usd, 8)))
+            if dollar_budget_usd is not None
+            else None
+        )
+        async with get_db_session() as session:
+            repo = FinOpsRepository(session)
+            saved = await repo.upsert_budget(
+                tenant_id,
+                monthly_token_limit=token_quota,
+                monthly_budget_usd=dollar_dec,
+                soft_warn_pct=soft_warn_pct,
+                updated_by=updated_by,
+            )
+
+        self._memory_token_limits[tenant_id] = int(saved.monthly_token_limit)
+        self._memory_dollar_limits[tenant_id] = float(saved.monthly_budget_usd)
+        self._memory_warning_thresholds[tenant_id] = round(
+            int(saved.soft_warn_pct) / 100.0, 4
+        )
+
         redis = await self._get_redis()
-
-        if token_quota is not None:
-            self._memory_token_limits[tenant_id] = token_quota
-            if redis is not None:
-                with contextlib.suppress(Exception):
-                    await redis.set(
-                        f"finops:limit:tokens:{tenant_id}", str(token_quota)
-                    )
-
-        if dollar_budget_usd is not None:
-            self._memory_dollar_limits[tenant_id] = dollar_budget_usd
-            if redis is not None:
-                with contextlib.suppress(Exception):
-                    await redis.set(
-                        f"finops:limit:dollars:{tenant_id}", str(dollar_budget_usd)
-                    )
-
-        if warning_threshold is not None:
-            self._memory_warning_thresholds[tenant_id] = warning_threshold
-            if redis is not None:
-                with contextlib.suppress(Exception):
-                    await redis.set(
-                        f"finops:limit:warn_pct:{tenant_id}", str(warning_threshold)
-                    )
+        if redis is not None:
+            with contextlib.suppress(Exception):
+                await redis.set(
+                    f"finops:limit:tokens:{tenant_id}", str(saved.monthly_token_limit)
+                )
+                await redis.set(
+                    f"finops:limit:dollars:{tenant_id}", str(saved.monthly_budget_usd)
+                )
+                await redis.set(
+                    f"finops:limit:warn_pct:{tenant_id}",
+                    str(round(int(saved.soft_warn_pct) / 100.0, 4)),
+                )
 
         return await self.get_budget_status(tenant_id)
 

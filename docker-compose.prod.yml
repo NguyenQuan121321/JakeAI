@@ -87,56 +87,6 @@ services:
     networks:
       - jakeai-prod-network
 
-  jakeai-worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: jakeai-worker-prod
-    restart: always
-    command: python -m app.worker
-    environment:
-      - ENVIRONMENT=production
-      - DEBUG=false
-      - PROJECT_NAME=JakeAI-Worker
-      - REDIS_URL=redis://redis:6379/0
-      - QDRANT_URL=http://qdrant:6333
-      - INTERNAL_GATEWAY_SECRET=${INTERNAL_GATEWAY_SECRET:?Provision independent internal secret}
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY:?Provision signing secret}
-      - JWT_SECRET_PREVIOUS=${JWT_SECRET_PREVIOUS:-}
-      - JWT_ALGORITHM=HS256
-      - JWT_KEY_ID=${JWT_KEY_ID:?Provision explicit Finn signing key ID}
-      - JWT_PREVIOUS_KEY_ID=${JWT_PREVIOUS_KEY_ID:-}
-      - JWT_PREVIOUS_LAST_ISSUED_AT=${JWT_PREVIOUS_LAST_ISSUED_AT:-}
-      - IDENTITY_STATE_URL=${IDENTITY_STATE_URL:?Provision verified HTTPS Finn introspection}
-      - IDENTITY_STATE_KEY_ID=${IDENTITY_STATE_KEY_ID:?Provision state service key ID}
-      - IDENTITY_STATE_SECRET=${IDENTITY_STATE_SECRET:?Provision independent state credential}
-      - IDENTITY_STATE_CA_FILE=${IDENTITY_STATE_CA_FILE:-}
-      - FINNAPIGO_SERVICE_SECRET=${FINNAPIGO_SERVICE_SECRET:?Provision independent service secret}
-      - AUDIT_HMAC_KEY=${AUDIT_HMAC_KEY:?Provision independent audit secret}
-      - BYOK_MASTER_KEY=${BYOK_MASTER_KEY:?Provision base64 AES-256 master}
-      - BYOK_MASTER_KEY_ID=${BYOK_MASTER_KEY_ID:?Provision current master ID}
-      - BYOK_PREVIOUS_KEYS=${BYOK_PREVIOUS_KEYS:-{}}
-      - BYOK_RETIRED_KEY_IDS=${BYOK_RETIRED_KEY_IDS:-[]}
-      - BYOK_RETIRED_KEY_HASHES=${BYOK_RETIRED_KEY_HASHES:-[]}
-      - BYOK_STORAGE_BACKEND=redis
-      - BYOK_REDIS_URL=redis://byok-redis:6379/0
-    depends_on:
-      redis:
-        condition: service_healthy
-      qdrant:
-        condition: service_started
-      byok-redis:
-        condition: service_healthy
-    deploy:
-      resources:
-        limits:
-          cpus: "1.00"
-          memory: 768M
-        reservations:
-          memory: 400M
-    networks:
-      - jakeai-prod-network
-
   # Credentials must not share the evictable cache Redis below.
   byok-redis:
     image: redis:7-alpine

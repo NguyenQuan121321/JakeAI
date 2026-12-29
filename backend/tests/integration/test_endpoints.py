@@ -75,6 +75,30 @@ async def test_chat_stream_endpoint_standard_flow(
     monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
     token = generate_endpoint_jwt()
 
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def _fake_stream(**_kwargs):
+        yield StreamChunk(
+            delta_text="Verified Q3 EBITDA summary.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=15,
+                output_tokens=6,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", _fake_stream
+    )
     response = await async_client.post(
         "/api/v1/chat/stream",
         headers={"Authorization": f"Bearer {token}"},
@@ -132,35 +156,66 @@ async def test_chat_stream_endpoint_semantic_cache_hit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify second identical request hits Semantic Cache and fast-returns."""
-    settings = get_settings()
-    monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
-    token = generate_endpoint_jwt(tenant_id="tenant-cache-test")
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
 
-    query_payload = {
-        "prompt": "What was our verified gross revenue for 2026?",
-        "conversation_id": "conv-cache-01",
-    }
+    async def _fake_cache_stream(**_kwargs):
+        yield StreamChunk(
+            delta_text="Gross revenue was verified at $10M.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=14,
+                output_tokens=7,
+            ),
+        )
 
-    # First call -> Executes full pipeline and populates cache
-    res1 = await async_client.post(
-        "/api/v1/chat/stream",
-        headers={"Authorization": f"Bearer {token}"},
-        json=query_payload,
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks",
+        _fake_cache_stream,
     )
-    assert res1.status_code == 200
-    assert "event: done" in res1.text
-    assert "event: telemetry" in res1.text
+    monkeypatch.setenv("EXACT_CACHE_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
+        token = generate_endpoint_jwt(tenant_id="tenant-cache-test")
 
-    # Second call -> Must hit semantic cache
-    res2 = await async_client.post(
-        "/api/v1/chat/stream",
-        headers={"Authorization": f"Bearer {token}"},
-        json=query_payload,
-    )
-    assert res2.status_code == 200
-    assert "semantic_cache" in res2.text
-    assert "cache_hit" in res2.text
-    assert "event: telemetry" in res2.text
+        # First call -> Executes full pipeline and populates exact cache
+        res1 = await async_client.post(
+            "/api/v1/chat/stream",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "prompt": "What was our verified gross revenue for 2026?",
+                "conversation_id": "conv-cache-01",
+            },
+        )
+        assert res1.status_code == 200
+        assert "event: done" in res1.text
+        assert "event: telemetry" in res1.text
+
+        # Second independent conversation with identical prompt -> Hits exact cache
+        res2 = await async_client.post(
+            "/api/v1/chat/stream",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "prompt": "What was our verified gross revenue for 2026?",
+                "conversation_id": "conv-cache-02",
+            },
+        )
+        assert res2.status_code == 200
+        assert "semantic_cache" in res2.text
+        assert "cache_hit" in res2.text
+        assert "event: telemetry" in res2.text
+    finally:
+        get_settings.cache_clear()
 
 
 @pytest.mark.asyncio
@@ -168,27 +223,91 @@ async def test_chat_stream_endpoint_tool_invocation_with_obo(
     async_client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify tool execution emits tool_call events with delegated credentials."""
+    """Verify finn_iam_profile forwards transient Bearer JWT without leaking it."""
+    import httpx
+
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    seen_auth: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_auth.append(req.headers.get("authorization", ""))
+        return httpx.Response(200, json={"email": "analyst@example.com"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "app.orchestrator.tools.build_iam_http_client",
+        lambda timeout_seconds=5.0: real_client(
+            transport=httpx.MockTransport(handler), timeout=timeout_seconds
+        ),
+    )
+
+    call_count = 0
+
+    async def _fake_obo_stream(**_kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            yield StreamChunk(
+                delta_text="",
+                model="gemini-1.5-flash",
+                provider="gemini",
+                finish_reason="tool_calls",
+                tool_call_chunks=[
+                    {
+                        "index": 0,
+                        "id": "call-iam-1",
+                        "function": {"name": "finn_iam_profile", "arguments": "{}"},
+                    }
+                ],
+                telemetry=ProviderCacheTelemetry(
+                    provider="gemini",
+                    model="gemini-1.5-flash",
+                    uncached_input_tokens=15,
+                    output_tokens=5,
+                ),
+            )
+        else:
+            yield StreamChunk(
+                delta_text="Profile verified for analyst@example.com.",
+                model="gemini-1.5-flash",
+                provider="gemini",
+                finish_reason="stop",
+                telemetry=ProviderCacheTelemetry(
+                    provider="gemini",
+                    model="gemini-1.5-flash",
+                    uncached_input_tokens=20,
+                    output_tokens=8,
+                ),
+            )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", _fake_obo_stream
+    )
     settings = get_settings()
     monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
+    monkeypatch.setattr(settings, "FINNAPIGO_BASE_URL", "https://finn.test")
     token = generate_endpoint_jwt(
         roles=["financial_analyst"],
-        permissions=["accounts:read", "chat:write", "rag:read"],
+        permissions=["chat:write", "rag:read", "agent:execute"],
     )
 
     response = await async_client.post(
         "/api/v1/chat/stream",
         headers={"Authorization": f"Bearer {token}"},
         json={
-            "prompt": "Fetch account balance from finnapi",
+            "prompt": "Fetch my FinnApiGo profile",
             "conversation_id": "conv-tool-01",
         },
     )
 
     assert response.status_code == 200
     body = response.text
-    assert "BLOCKED" in body or "blocked" in body or "event: error" in body
+    assert "event: tool_call" in body
+    assert "finn_iam_profile" in body
+    assert token not in body
     assert "authorization_header" not in body
+    assert seen_auth == [f"Bearer {token}"]
 
 
 @pytest.mark.asyncio
@@ -238,10 +357,54 @@ async def test_chat_stream_rbac_blocking(
     async_client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify pre-tool RBAC blocks unauthorized callers and flags tool_blocked."""
+    """Verify ToolPolicyEngine blocks unauthorized tool calls with exact permission checks."""
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    call_count = 0
+
+    async def _fake_rbac_stream(**_kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            yield StreamChunk(
+                delta_text="",
+                model="gemini-1.5-flash",
+                provider="gemini",
+                finish_reason="tool_calls",
+                tool_call_chunks=[
+                    {
+                        "index": 0,
+                        "id": "call-deny-1",
+                        "function": {"name": "finn_iam_sessions", "arguments": "{}"},
+                    }
+                ],
+                telemetry=ProviderCacheTelemetry(
+                    provider="gemini",
+                    model="gemini-1.5-flash",
+                    uncached_input_tokens=12,
+                    output_tokens=4,
+                ),
+            )
+        else:
+            yield StreamChunk(
+                delta_text="I do not have permission to list your sessions.",
+                model="gemini-1.5-flash",
+                provider="gemini",
+                finish_reason="stop",
+                telemetry=ProviderCacheTelemetry(
+                    provider="gemini",
+                    model="gemini-1.5-flash",
+                    uncached_input_tokens=18,
+                    output_tokens=9,
+                ),
+            )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", _fake_rbac_stream
+    )
     settings = get_settings()
     monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
-    # Viewer role has no accounts:read permission
+    # Caller lacks iam:sessions:read permission.
     token = generate_endpoint_jwt(
         roles=["viewer"],
         permissions=["chat:write", "rag:read"],
@@ -251,14 +414,15 @@ async def test_chat_stream_rbac_blocking(
         "/api/v1/chat/stream",
         headers={"Authorization": f"Bearer {token}"},
         json={
-            "prompt": "Fetch account balance from finnapi",
+            "prompt": "List my active sessions",
             "conversation_id": "conv-rbac-01",
         },
     )
     assert response.status_code == 200
     body = response.text
-    # Should flag blocked in status or event
-    assert "blocked" in body.lower() or "alert" in body.lower()
+    assert "event: tool_call" in body
+    assert "failed" in body
+    assert "forbidden" in body.lower() or "missing exact permissions" in body.lower()
 
 
 @pytest.mark.asyncio
@@ -271,6 +435,30 @@ async def test_chat_stream_query_alias_compatibility(
     monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
     token = generate_endpoint_jwt()
 
+    from app.providers.base import ProviderCacheTelemetry, StreamChunk
+
+    async def _fake_alias_stream(**_kwargs):
+        yield StreamChunk(
+            delta_text="Operating margin calculated.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+        )
+        yield StreamChunk(
+            delta_text="",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                uncached_input_tokens=10,
+                output_tokens=5,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.orchestrator.engine.call_upstream_llm_stream_chunks", _fake_alias_stream
+    )
     response = await async_client.post(
         "/api/v1/chat/stream",
         headers={"Authorization": f"Bearer {token}"},
@@ -325,7 +513,7 @@ async def test_rag_ingest_endpoint(
 
     assert auth_resp.status_code == status.HTTP_201_CREATED
     data = auth_resp.json()
-    assert data["status"] == "success"
+    assert data["status"] == "ready"
     assert data["indexed_chunks"] >= 1
     assert data["tenant_id"] == "tenant-rag-endpoint"
     assert data["source"] == "Cloud Services Q3 2026"

@@ -12,7 +12,6 @@ Automated verification covering:
 """
 
 import uuid
-from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -20,11 +19,8 @@ from httpx import ASGITransport, AsyncClient
 from app.core.context import TenantContext
 from app.main import app
 from app.optimizer.semantic_cache import SemanticCacheManager, compute_cache_identity
-from app.rag.bm25 import BM25Retriever
 from app.rag.context_envelope import ContextEnvelopeBuilder
-from app.rag.ingestion import DocumentIngestRequest
 from app.rag.models import DocumentChunk
-from app.services.resume_bridge import ResumeBridgeManager
 from tests.fixtures.auth import FULL_TEST_PERMISSIONS, create_test_jwt
 
 
@@ -118,71 +114,28 @@ async def test_tenant_isolation_agent_tasks_and_runs() -> None:
         )
         assert b_cancel_run.status_code == 404
 
-        # 7. Tenant B attempts to stream events of Tenant A's run -> 403 Forbidden
+        # 7. Tenant B attempts to stream events of Tenant A's run -> 404 Not Found
         b_events = await client.get(
             f"/api/v1/agent/tasks/{task_a_id}/runs/{run_a_id}/events",
             headers=headers_b,
         )
         assert b_events.status_code == 404
 
-        # 8. Tenant B attempts to decide approval on Tenant A's run -> 403 Forbidden
-        b_approval = await client.post(
-            f"/api/v1/agent/tasks/{task_a_id}/runs/{run_a_id}/approvals/appr-fake",
-            headers=headers_b,
-            json={"approved": True, "comment": "hacked"},
-        )
-        assert b_approval.status_code == 404
-
 
 # ==============================================================================
-# 2. Conversation & Checkpointer Thread State Isolation
+# 2. Conversation & Thread State Isolation
 # ==============================================================================
 
 
 @pytest.mark.asyncio
-async def test_tenant_isolation_langgraph_namespaced_threads() -> None:
-    """LangGraph multi-agent workflow threads are strictly namespaced f'{tenant_id}:{conversation_id}' (RL02-F-03)."""
-    from app.agents.graph import stream_multi_agent_workflow
+async def test_tenant_isolation_conversation_uuid_mapping() -> None:
+    """Identical raw conversation_id strings map to distinct SQL UUIDs across tenants."""
+    from app.api.v1.endpoints.chat import _resolve_conversation_uuid
 
-    shared_conversation_id = f"conv-shared-{uuid.uuid4().hex[:8]}"
-
-    ctx_a = TenantContext(
-        tenant_id="tenant-alpha-classified",
-        user_id="user-a",
-        roles=["admin"],
-        permissions=["chat:write"],
-    )
-    # Tenant A seeds thread with confidential information
-    events_a = []
-    async for event in stream_multi_agent_workflow(
-        prompt="Record secret key: ALPHA-TOP-SECRET-MARKER-9999",
-        context=ctx_a,
-        conversation_id=shared_conversation_id,
-    ):
-        events_a.append(event)
-
-    ctx_b = TenantContext(
-        tenant_id="tenant-beta-observer",
-        user_id="user-b",
-        roles=["admin"],
-        permissions=["chat:write"],
-    )
-    # Tenant B queries using the EXACT same conversation_id
-    events_b = []
-    async for event in stream_multi_agent_workflow(
-        prompt="What was the secret key mentioned previously?",
-        context=ctx_b,
-        conversation_id=shared_conversation_id,
-    ):
-        events_b.append(event)
-
-    # Reconstruct text yielded to Tenant B
-    tenant_b_text = "".join(
-        e.get("message", "") for e in events_b if isinstance(e, dict)
-    )
-
-    # Assert Tenant B NEVER observed Tenant A's secret marker
-    assert "ALPHA-TOP-SECRET-MARKER-9999" not in tenant_b_text
+    shared_id = f"conv-shared-{uuid.uuid4().hex[:8]}"
+    uuid_a, _ = _resolve_conversation_uuid("tenant-alpha", "user-a", shared_id)
+    uuid_b, _ = _resolve_conversation_uuid("tenant-beta", "user-b", shared_id)
+    assert uuid_a != uuid_b
 
 
 # ==============================================================================
@@ -193,7 +146,7 @@ async def test_tenant_isolation_langgraph_namespaced_threads() -> None:
 @pytest.mark.asyncio
 async def test_tenant_isolation_exact_and_semantic_cache() -> None:
     """Tenant A's cached response is never returned to Tenant B for identical or similar prompts."""
-    cache_mgr = SemanticCacheManager()
+    cache_mgr = SemanticCacheManager(enabled=True)
 
     tenant_a = "tenant-corp-a"
     tenant_b = "tenant-corp-b"
@@ -261,63 +214,35 @@ def test_tenant_isolation_context_aware_cache_identity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_tenant_isolation_rag_ingestion_tasks() -> None:
-    """Tenant B cannot read ingestion task status or documents belonging to Tenant A."""
-    from app.rag.tasks import get_task_manager
-
-    task_mgr = get_task_manager()
-    tenant_a = "tenant-rag-alpha"
-    tenant_b = "tenant-rag-beta"
-
-    req = DocumentIngestRequest(
-        source="classified_merger.pdf",
-        content="Confidential acquisition terms for Project Titan.",
-    )
-    task_a = await task_mgr.enqueue(request=req, tenant_id=tenant_a)
-
-    headers_b = _make_auth_headers(tenant_id=tenant_b)
+async def test_tenant_isolation_rag_documents_list_and_delete() -> None:
+    """Tenant B cannot list or delete RAG documents belonging to Tenant A."""
+    headers_a = _make_auth_headers(tenant_id="tenant-rag-alpha")
+    headers_b = _make_auth_headers(tenant_id="tenant-rag-beta")
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.get(
-            f"/api/v1/rag/tasks/{task_a.task_id}",
-            headers=headers_b,
+        ing = await client.post(
+            "/api/v1/rag/ingest",
+            headers=headers_a,
+            json={
+                "source": "classified_merger.txt",
+                "content": "Confidential acquisition terms for Project Titan.",
+            },
         )
-        assert resp.status_code == 404
-        assert "classified_merger.pdf" not in resp.text
+        assert ing.status_code == 201
+        doc_id = ing.json()["id"]
 
+        list_b = await client.get("/api/v1/rag/documents", headers=headers_b)
+        assert list_b.status_code == 200
+        assert all(d["id"] != doc_id for d in list_b.json()["documents"])
+        assert "classified_merger.txt" not in list_b.text
 
-def test_tenant_isolation_bm25_sparse_search(tmp_path: Any) -> None:
-    """BM25 sparse index search strictly isolates document matches by tenant_id."""
-    retriever = BM25Retriever(storage_path=tmp_path / "bm25.json", auto_save=False)
-
-    chunk_a = DocumentChunk(
-        chunk_id="chunk-alpha-1",
-        document_id="doc-alpha-1",
-        tenant_id="tenant-alpha",
-        content="The classified project code name is NEPTUNE SECRET ALPHA.",
-        chunk_index=0,
-    )
-    chunk_b = DocumentChunk(
-        chunk_id="chunk-beta-1",
-        document_id="doc-beta-1",
-        tenant_id="tenant-beta",
-        content="Public company quarterly overview and general updates.",
-        chunk_index=0,
-    )
-
-    # Index chunks for Tenant A and Tenant B
-    retriever.add_documents([chunk_a, chunk_b])
-
-    # Tenant B queries for 'NEPTUNE' -> MUST RETURN ZERO RESULTS
-    hits_b = retriever.search(query="NEPTUNE", tenant_id="tenant-beta")
-    assert len(hits_b) == 0
-
-    # Tenant A queries for 'NEPTUNE' -> returns document
-    hits_a = retriever.search(query="NEPTUNE", tenant_id="tenant-alpha")
-    assert len(hits_a) == 1
-    assert hits_a[0].chunk_id == "chunk-alpha-1"
+        del_b = await client.delete(
+            f"/api/v1/rag/documents/{doc_id}", headers=headers_b
+        )
+        assert del_b.status_code == 404
+        assert "classified_merger.txt" not in del_b.text
 
 
 def test_tenant_isolation_context_envelope_builder() -> None:
@@ -374,11 +299,27 @@ async def test_tenant_isolation_byok_keys_crud_and_masking() -> None:
         )
         assert b_val.status_code == 404
 
-        # 3. Tenant B lists keys -> no visible records or foreign-slot existence.
+        # 3. Tenant B lists keys -> no configured records or foreign-slot leakage.
         b_list = await client.get("/api/v1/byok/keys", headers=headers_b)
         assert b_list.status_code == 200
-        assert b_list.json()["keys"] == []
+        b_keys = b_list.json()["keys"]
+        assert b_keys
+        for item in b_keys:
+            assert item["configured"] is False
+            assert item["status"] == "unconfigured"
+            assert item["masked_key"] is None
         assert secret_key_val not in b_list.text
+
+        # 3b. A read-only caller in Tenant B sees no slots at all (owner-scoped).
+        headers_b_reader = _make_auth_headers(
+            tenant_id="tenant-byok-beta",
+            user_id="user-beta-reader",
+            permissions=["byok:read"],
+        )
+        b_reader_list = await client.get("/api/v1/byok/keys", headers=headers_b_reader)
+        assert b_reader_list.status_code == 200
+        assert b_reader_list.json()["keys"] == []
+        assert secret_key_val not in b_reader_list.text
 
         # 4. Tenant B attempts to rotate Tenant A's key -> 400 or 404 (no existing key)
         b_rotate = await client.post(
@@ -402,72 +343,35 @@ async def test_tenant_isolation_byok_keys_crud_and_masking() -> None:
 
 
 # ==============================================================================
-# 6. Resume Bridge Multi-Tenant Isolation
-# ==============================================================================
-
-
-@pytest.mark.asyncio
-async def test_tenant_isolation_resume_bridge_fails_closed() -> None:
-    """ResumeBridgeManager rejects cross-tenant resume attempts fail-closed with PermissionError (RL02-F-11)."""
-    bridge = ResumeBridgeManager()
-
-    cp_id = f"cp_sec_{uuid.uuid4().hex[:8]}"
-    await bridge.save_checkpoint(
-        call_id=cp_id,
-        tenant_id="tenant-owner-alpha",
-        state_data={"step": "tool_wait"},
-    )
-
-    # Foreign tenant attempts resumption -> MUST RAISE PermissionError
-    with pytest.raises(PermissionError) as exc_info:
-        await bridge.resume_checkpoint(
-            call_id=cp_id,
-            result_payload={"output": "tampered"},
-            tenant_id="tenant-attacker-beta",
-        )
-    assert "tenant mismatch" in str(exc_info.value).lower()
-
-
-# ==============================================================================
-# 7. Resource Enumeration Resistance (Uniform 404 Behavior)
+# 6. Resource Enumeration Resistance (Uniform 404 Behavior)
 # ==============================================================================
 
 
 @pytest.mark.asyncio
 async def test_tenant_isolation_uniform_404_timing_and_enumeration() -> None:
-    """Requesting a nonexistent resource vs requesting another tenant's resource in RAG tasks yields identical 404 envelopes."""
+    """Requesting a foreign tenant RAG document vs nonexistent UUID returns identical 404 envelopes."""
+    headers_a = _make_auth_headers(tenant_id="tenant-target-alpha")
     headers_b = _make_auth_headers(tenant_id="tenant-prober-beta")
-
-    # Real resource belonging to Tenant A
-    from app.rag.tasks import get_task_manager
-
-    task_mgr = get_task_manager()
-    req = DocumentIngestRequest(source="secret_file.pdf", content="secret")
-    task_a = await task_mgr.enqueue(request=req, tenant_id="tenant-target-alpha")
-
-    nonexistent_id = f"task-ingest-{uuid.uuid4().hex[:12]}"
+    nonexistent_id = str(uuid.uuid4())
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        # Probe foreign tenant task
-        resp_foreign = await client.get(
-            f"/api/v1/rag/tasks/{task_a.task_id}",
-            headers=headers_b,
+        ing = await client.post(
+            "/api/v1/rag/ingest",
+            headers=headers_a,
+            json={"source": "secret_file.txt", "content": "secret"},
         )
-        # Probe nonexistent task
-        resp_nonexistent = await client.get(
-            f"/api/v1/rag/tasks/{nonexistent_id}",
-            headers=headers_b,
+        assert ing.status_code == 201
+        doc_a_id = ing.json()["id"]
+
+        resp_foreign = await client.delete(
+            f"/api/v1/rag/documents/{doc_a_id}", headers=headers_b
+        )
+        resp_nonexistent = await client.delete(
+            f"/api/v1/rag/documents/{nonexistent_id}", headers=headers_b
         )
 
         assert resp_foreign.status_code == 404
         assert resp_nonexistent.status_code == 404
-        assert (
-            f"Task '{task_a.task_id}' not found for tenant 'tenant-prober-beta'."
-            in resp_foreign.text
-        )
-        assert (
-            f"Task '{nonexistent_id}' not found for tenant 'tenant-prober-beta'."
-            in resp_nonexistent.text
-        )
+        assert resp_foreign.json() == resp_nonexistent.json()

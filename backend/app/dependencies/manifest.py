@@ -174,10 +174,8 @@ KNOWN_DEPENDENCIES: dict[str, dict[str, Any]] = {
             "Execution Engine Adapter",
         ],
         "critical_test_paths": [
-            "tests/unit/test_execution_engine_and_adapters.py",
-            "tests/unit/test_multi_agent.py",
+            "tests/unit/test_orchestrator.py",
             "tests/integration/test_agent_platform.py",
-            "tests/integration/test_resume_bridge.py",
             "tests/evals/test_eval_agent_automation.py",
         ],
     },
@@ -186,8 +184,7 @@ KNOWN_DEPENDENCIES: dict[str, dict[str, Any]] = {
         "is_direct": False,
         "affected_subsystems": ["Durable Checkpointer Protocol", "State Serialization"],
         "critical_test_paths": [
-            "tests/unit/test_durable_checkpointing.py",
-            "tests/integration/test_resume_bridge.py",
+            "tests/unit/test_orchestrator.py",
         ],
     },
     "langgraph-prebuilt": {
@@ -218,32 +215,20 @@ KNOWN_DEPENDENCIES: dict[str, dict[str, Any]] = {
         "critical_test_paths": [
             "tests/unit/test_rag_embedding_and_points.py",
             "tests/unit/test_rag_hybrid_retrieval.py",
-            "tests/integration/test_semantic_cache_real.py",
             "tests/security/test_rag_tenant_isolation.py",
             "tests/security/test_rag_tenant_isolation_hardened.py",
             "tests/performance/scenarios/qdrant_scenario.py",
         ],
     },
-    "fastembed": {
-        "category": DependencyCategory.QDRANT_CLIENT,
+    "python-multipart": {
+        "category": DependencyCategory.FASTAPI,
         "is_direct": True,
         "affected_subsystems": [
-            "Local In-Process ONNX Embedding Engine",
-            "Vector Dimension Invariants",
+            "Multipart File Upload Parsing",
+            "RAG Document Ingestion",
         ],
         "critical_test_paths": [
-            "tests/unit/test_rag_embedding_and_points.py",
-            "tests/unit/test_fastembed_pillow_compat.py",
-            "tests/integration/test_semantic_cache_real.py",
-        ],
-    },
-    "pillow": {
-        "category": DependencyCategory.QDRANT_CLIENT,
-        "is_direct": True,
-        "affected_subsystems": ["Image/PDF Ingestion", "FastEmbed Image Preprocessing"],
-        "critical_test_paths": [
-            "tests/unit/test_fastembed_pillow_compat.py",
-            "tests/unit/test_rag_parsers.py",
+            "tests/unit/test_rag_j4_pipeline.py",
         ],
     },
     "pypdf": {

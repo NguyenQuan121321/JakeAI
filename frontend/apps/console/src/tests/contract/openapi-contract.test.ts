@@ -16,10 +16,11 @@ describe("FE-07 API Contract & OpenAPI Schema Drift Suite", () => {
     type TestEndpoints = [
       paths["/api/v1/health"]["get"],
       paths["/api/v1/chat/stream"]["post"],
+      paths["/api/v1/conversations"]["get"],
+      paths["/api/v1/agent/runs"]["get"],
       paths["/api/v1/agent/tasks"]["post"],
       paths["/api/v1/agent/tasks/{task_id}"]["get"],
       paths["/api/v1/agent/tasks/{task_id}/runs"]["post"],
-      paths["/api/v1/agent/tasks/{task_id}/runs/{run_id}/approvals/{approval_id}"]["post"],
       paths["/api/v1/byok/keys"]["get"],
       paths["/api/v1/byok/keys"]["post"],
       paths["/api/v1/finops/summary"]["get"],
@@ -29,23 +30,24 @@ describe("FE-07 API Contract & OpenAPI Schema Drift Suite", () => {
       paths["/api/v1/analytics/dashboard"]["get"]
     ];
 
-    const endpointCount: TestEndpoints["length"] = 13;
-    expect(endpointCount).toBe(13);
+    const endpointCount: TestEndpoints["length"] = 14;
+    expect(endpointCount).toBe(14);
   });
 
   it("verifies component schemas align with domain type expectations", () => {
     type Schemas = components["schemas"];
 
-    // TaskState schema check
-    type TaskStateSchema = Schemas["TaskState"];
+    // TaskSummary schema check
+    type TaskStateSchema = Schemas["TaskSummary"];
     const sampleTask: TaskStateSchema = {
       task_id: "task-contract-001",
       tenant_id: "tenant-default",
       user_id: "user-1",
       goal: "Implement contract tests",
+      title: "Implement contract tests",
       status: "pending",
-      created_at: 1726590000.0,
-      updated_at: 1726590000.0,
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
     };
     expect(sampleTask.task_id).toBe("task-contract-001");
     expect(sampleTask.status).toBe("pending");

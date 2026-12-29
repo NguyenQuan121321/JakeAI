@@ -162,7 +162,7 @@ async def test_http_owner_permissions_delegation_and_tenant_boundary(
             ("POST", "/keys/openai/validate", None),
             ("DELETE", "/keys/openai", None),
         ]:
-            member_headers = headers(user="member")
+            member_headers = headers(user="member", perms=["byok:read"])
             for denied_headers in [
                 member_headers,
                 headers(roles=["admin"], perms=[]),
@@ -205,7 +205,9 @@ async def test_http_owner_permissions_delegation_and_tenant_boundary(
                 "/api/v1/byok/keys/openai", headers=headers(tenant="other")
             )
         ).status_code == 404
-        delegated = headers(user="delegate", roles=["tenant_admin"])
+        delegated = headers(
+            user="delegate", roles=["user"], perms=["byok:read", "byok:write"]
+        )
         assert (
             await client.get("/api/v1/byok/keys", headers=delegated)
         ).status_code == 200
@@ -240,3 +242,64 @@ async def test_bad_inputs_and_absent_key_are_distinct(manager):
         manager.encrypt_key("", "bad")
     with pytest.raises(BYOKError):
         manager.encrypt_key("long-enough", "")
+
+
+async def test_sql_store_check_succeeds_on_in_memory_sqlite():
+    from app.core.byok_storage import SQLBYOKStore
+    from app.db.session import close_db_engine
+
+    await close_db_engine()
+    store = SQLBYOKStore()
+    await store.check(durable=True)
+    await close_db_engine()
+
+
+async def test_same_tenant_principal_can_decrypt_for_inference_cross_tenant_denied(
+    manager,
+):
+    from fastapi import HTTPException
+
+    from app.core.config import get_settings
+    from app.core.identity import verify_access
+    from app.core.identity_state import AuthorityLease, current_authority
+
+    canary = secrets.token_urlsafe(24)
+    await manager.store_key("tenant-share", "openai", canary, actor_id="101")
+
+    class ActiveState:
+        settings = get_settings()
+
+        async def check(self, token, claims):
+            return None
+
+    same_tenant_token = create_test_jwt(
+        sub="202", tenant_id="tenant-share", roles=["user"], permissions=["chat:write"]
+    )
+    same_lease = AuthorityLease(
+        same_tenant_token,
+        verify_access(same_tenant_token, get_settings()),
+        ActiveState(),
+    )
+    same_lease.operation_permissions = ("chat:write",)
+    binding = current_authority.set(same_lease)
+    try:
+        assert await manager.get_decrypted_key("tenant-share", "openai") == canary
+    finally:
+        current_authority.reset(binding)
+
+    foreign_token = create_test_jwt(
+        sub="303", tenant_id="tenant-other", roles=["user"], permissions=["chat:write"]
+    )
+    foreign_lease = AuthorityLease(
+        foreign_token,
+        verify_access(foreign_token, get_settings()),
+        ActiveState(),
+    )
+    foreign_lease.operation_permissions = ("chat:write",)
+    binding = current_authority.set(foreign_lease)
+    try:
+        with pytest.raises(HTTPException) as denied:
+            await manager.get_decrypted_key("tenant-share", "openai")
+        assert denied.value.status_code == 404
+    finally:
+        current_authority.reset(binding)

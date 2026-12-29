@@ -1,27 +1,32 @@
-"""JakeAI-Agent Platform REST and Server-Sent Events (SSE) streaming API endpoints."""
+"""Canonical AI Orchestrator REST and SSE endpoints (/api/v1/agent/*)."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agent.approvals.models import ApprovalDecision, ApprovalRequest
-from app.agent.runtime.manager import get_agent_manager
-from app.agent.state.models import RunState, TaskState
-from app.agent.telemetry import AgentMetricsSnapshot, agent_telemetry
+from app.core.rate_limiter import rate_limit_dependency
 from app.core.security import get_current_tenant
+from app.core.sse import streaming_sse_headers
+from app.orchestrator.models import (
+    RunListResponse,
+    RunStatus,
+    RunSummary,
+    TaskSummary,
+)
+from app.orchestrator.run_manager import get_run_manager
 
 if TYPE_CHECKING:
     from app.core.context import TenantContext
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(rate_limit_dependency)])
 
 
 class CreateTaskRequest(BaseModel):
-    """Payload to create a new autonomous agent task."""
+    """Payload to create a new durable orchestrator task/run record."""
 
     goal: str = Field(
         ...,
@@ -29,133 +34,164 @@ class CreateTaskRequest(BaseModel):
         max_length=10000,
         description="Target objective or problem statement",
     )
+    title: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Optional short display title",
+    )
+    model: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional preferred model name",
+    )
+    conversation_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional linked conversation UUID",
+    )
     metadata: dict[str, Any] = Field(
-        default_factory=dict, description="Arbitrary task context metadata"
+        default_factory=dict,
+        description="Optional task metadata",
     )
 
 
 class CreateRunRequest(BaseModel):
-    """Payload to instantiate an execution run for an existing task."""
+    """Payload to start an orchestrator run for an existing task."""
 
+    max_steps: int | None = Field(
+        default=None,
+        ge=1,
+        le=10,
+        description="Maximum ReAct / tool steps (default 6, hard cap 10)",
+    )
     max_iterations: int | None = Field(
-        default=None, ge=1, le=50, description="Optional iteration ceiling"
+        default=None,
+        ge=1,
+        le=10,
+        description="Backward-compatible alias for max_steps",
+    )
+    model: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional model override for this run",
     )
     async_execution: bool = Field(
-        default=True, description="Whether to execute in background"
+        default=True,
+        description="Whether to execute in the background",
     )
 
 
-@router.post("/tasks", response_model=TaskState, status_code=status.HTTP_201_CREATED)
+def _extract_bearer_token(request: Request) -> str | None:
+    auth = request.headers.get("authorization", "")
+    if auth.startswith("Bearer "):
+        token = auth[7:].strip()
+        return token or None
+    return None
+
+
+@router.post("/tasks", response_model=TaskSummary, status_code=status.HTTP_201_CREATED)
 async def create_task(
     payload: CreateTaskRequest,
+    request: Request,
     context: TenantContext = Depends(get_current_tenant),
-) -> TaskState:
-    """Create a new Agent Task within the authenticated tenant boundary."""
-    manager = get_agent_manager()
-    return manager.create_task(
-        goal=payload.goal,
+) -> TaskSummary:
+    """Create a durable task/run record strictly scoped to tenant and owner."""
+    manager = get_run_manager()
+    return await manager.create_task(
         tenant_id=context.tenant_id,
         user_id=context.user_id,
-        metadata=payload.metadata,
+        goal=payload.goal,
+        title=payload.title,
+        model=payload.model,
+        conversation_id=payload.conversation_id,
+        request_id=getattr(request.state, "correlation_id", None)
+        or context.correlation_id,
     )
 
 
-@router.get("/tasks/{task_id}", response_model=TaskState)
+@router.get("/runs", response_model=RunListResponse)
+async def list_runs(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    status_filter: RunStatus | None = Query(default=None, alias="status"),
+    context: TenantContext = Depends(get_current_tenant),
+) -> RunListResponse:
+    """List durable agent runs owned by the authenticated user (paginated)."""
+    manager = get_run_manager()
+    return await manager.list_runs(
+        context.tenant_id,
+        context.user_id,
+        limit=limit,
+        offset=offset,
+        status=status_filter.value if status_filter is not None else None,
+    )
+
+
+@router.get("/tasks/{task_id}", response_model=TaskSummary)
 async def get_task(
     task_id: str,
     context: TenantContext = Depends(get_current_tenant),
-) -> TaskState:
-    """Retrieve an existing Agent Task by identifier."""
-    manager = get_agent_manager()
-    try:
-        return manager.get_task(task_id, context.tenant_id)
-    except KeyError as exc:
+) -> TaskSummary:
+    """Retrieve a durable task strictly owned by caller and tenant."""
+    manager = get_run_manager()
+    task = await manager.get_task(context.tenant_id, context.user_id, task_id)
+    if task is None:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
-    except PermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
-        ) from exc
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not found",
+        )
+    return task
 
 
 @router.post(
     "/tasks/{task_id}/runs",
-    response_model=RunState,
+    response_model=RunSummary,
     status_code=status.HTTP_201_CREATED,
 )
 async def start_run(
     task_id: str,
     payload: CreateRunRequest,
-    background_tasks: BackgroundTasks,
+    request: Request,
     context: TenantContext = Depends(get_current_tenant),
-) -> RunState:
-    """Create and start an execution run for a task."""
-    manager = get_agent_manager()
-    try:
-        run = manager.create_run(
-            task_id=task_id,
-            tenant_id=context.tenant_id,
-            user_id=context.user_id,
-            max_iterations=payload.max_iterations,
-            roles=context.roles,
-            permissions=context.permissions,
-            correlation_id=context.correlation_id,
+) -> RunSummary:
+    """Execute a task via the single Canonical AI Orchestrator."""
+    manager = get_run_manager()
+    steps = (
+        payload.max_steps if payload.max_steps is not None else payload.max_iterations
+    )
+    run = await manager.start_run(
+        task_id,
+        context,
+        bearer_token=_extract_bearer_token(request),
+        max_steps=steps,
+        model=payload.model,
+        async_execution=payload.async_execution,
+        request_id=getattr(request.state, "correlation_id", None)
+        or context.correlation_id,
+    )
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not found",
         )
-
-        if payload.async_execution:
-            background_tasks.add_task(
-                manager.execute_run,
-                task_id=task_id,
-                run_id=run.run_id,
-                tenant_id=context.tenant_id,
-                user_roles=context.roles,
-                user_permissions=context.permissions,
-            )
-        else:
-            await manager.execute_run(
-                task_id=task_id,
-                run_id=run.run_id,
-                tenant_id=context.tenant_id,
-                user_roles=context.roles,
-                user_permissions=context.permissions,
-            )
-
-        return run
-    except KeyError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
-    except PermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-        ) from exc
+    return run
 
 
-@router.get("/tasks/{task_id}/runs/{run_id}", response_model=RunState)
+@router.get("/tasks/{task_id}/runs/{run_id}", response_model=RunSummary)
 async def get_run(
     task_id: str,
     run_id: str,
     context: TenantContext = Depends(get_current_tenant),
-) -> RunState:
-    """Retrieve run execution status, current iteration, and step history."""
-    manager = get_agent_manager()
-    try:
-        # Validate task ownership first
-        manager.get_task(task_id, context.tenant_id)
-        return await manager.get_or_restore_run(run_id, context.tenant_id)
-    except KeyError as exc:
+) -> RunSummary:
+    """Retrieve run status, token/cost totals, and persisted step traces from SQL."""
+    manager = get_run_manager()
+    run = await manager.get_run(context.tenant_id, context.user_id, task_id, run_id)
+    if run is None:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
-    except PermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
-        ) from exc
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not found",
+        )
+    return run
 
 
 @router.get(
@@ -164,7 +200,7 @@ async def get_run(
     responses={
         200: {
             "content": {"text/event-stream": {}},
-            "description": "Real-time Server-Sent Events stream of agent execution progress",
+            "description": "Real-time or replayed SSE stream of orchestrator events",
         }
     },
 )
@@ -173,96 +209,33 @@ async def stream_run_events(
     run_id: str,
     context: TenantContext = Depends(get_current_tenant),
 ) -> StreamingResponse:
-    """Stream real-time Server-Sent Events (SSE) for an active agent run."""
-    manager = get_agent_manager()
-    try:
-        manager.get_task(task_id, context.tenant_id)
-        run = manager.get_run(run_id, context.tenant_id)
-    except KeyError as exc:
+    """Stream live SSE events or replay persisted agent_run_steps when terminal."""
+    manager = get_run_manager()
+    run = await manager.get_run(context.tenant_id, context.user_id, task_id, run_id)
+    if run is None:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
-    except PermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
-        ) from exc
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not found",
+        )
+    return StreamingResponse(
+        manager.stream_run_events(context.tenant_id, context.user_id, task_id, run_id),
+        media_type="text/event-stream",
+        headers=streaming_sse_headers(context),
+    )
 
-    generator = manager.runner.stream_run_events(run_id, run=run)
-    return StreamingResponse(generator, media_type="text/event-stream")
 
-
-@router.post("/tasks/{task_id}/runs/{run_id}/cancel", response_model=RunState)
+@router.post("/tasks/{task_id}/runs/{run_id}/cancel", response_model=RunSummary)
 async def cancel_run(
     task_id: str,
     run_id: str,
     context: TenantContext = Depends(get_current_tenant),
-) -> RunState:
-    """Cooperatively cancel an in-flight execution run."""
-    manager = get_agent_manager()
-    try:
-        return manager.cancel_run(task_id, run_id, context.tenant_id)
-    except KeyError as exc:
+) -> RunSummary:
+    """Cooperatively cancel an in-flight run (sets cancel_requested in SQL)."""
+    manager = get_run_manager()
+    run = await manager.cancel_run(context.tenant_id, context.user_id, task_id, run_id)
+    if run is None:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
-    except PermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
-        ) from exc
-
-
-@router.post(
-    "/tasks/{task_id}/runs/{run_id}/approvals/{approval_id}",
-    response_model=ApprovalRequest,
-)
-async def decide_approval(
-    task_id: str,
-    run_id: str,
-    approval_id: str,
-    decision: ApprovalDecision,
-    context: TenantContext = Depends(get_current_tenant),
-) -> ApprovalRequest:
-    """Approve or reject a pending dangerous action approval gate."""
-    manager = get_agent_manager()
-    try:
-        appr = await manager.decide_approval(
-            task_id=task_id,
-            run_id=run_id,
-            approval_id=approval_id,
-            decision=decision,
-            tenant_id=context.tenant_id,
-            user_id=context.user_id,
-            user_roles=context.roles,
-            user_permissions=context.permissions,
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not found",
         )
-        return appr
-    except KeyError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
-    except PermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-        ) from exc
-
-
-@router.get("/approvals/pending", response_model=list[ApprovalRequest])
-async def list_pending_approvals(
-    context: TenantContext = Depends(get_current_tenant),
-) -> list[ApprovalRequest]:
-    """List all pending dangerous action approval requests for the calling tenant."""
-    manager = get_agent_manager()
-    return manager.approval_manager.get_pending_approvals(context.tenant_id)
-
-
-@router.get("/metrics", response_model=AgentMetricsSnapshot)
-async def get_agent_metrics(
-    context: TenantContext = Depends(get_current_tenant),
-) -> AgentMetricsSnapshot:
-    """Retrieve runtime telemetry snapshot for the agent platform."""
-    _ = context
-    return agent_telemetry.get_snapshot()
+    return run

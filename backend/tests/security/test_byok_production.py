@@ -114,7 +114,7 @@ async def test_actual_provider_injection_and_error_diagnostics_mask_canary(fault
 
     from app.providers.base import ProviderRequest
     from app.providers.errors import ProviderError
-    from app.providers.openai import OpenAIAdapter
+    from app.providers.openai_compatible import OpenAIAdapter
 
     canary = secrets.token_urlsafe(24)
     manager = byok.get_byok_manager()
@@ -158,12 +158,15 @@ def test_injected_credential_is_absent_from_request_exports():
 
 @pytest.mark.asyncio
 async def test_storage_outage_never_acknowledges_process_memory_write(monkeypatch):
-    monkeypatch.setenv("BYOK_STORAGE_BACKEND", "redis")
-    monkeypatch.setenv("BYOK_REDIS_URL", "redis://127.0.0.1:1/0")
-    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+    from app.db.session import close_db_engine
+
+    await close_db_engine()
+    monkeypatch.setenv("BYOK_STORAGE_BACKEND", "sql")
+    monkeypatch.setenv(
+        "DATABASE_URL", "postgresql+asyncpg://bad:bad@127.0.0.1:1/missing"
+    )
     get_settings.cache_clear()
     manager = BYOKManager()
     with pytest.raises(ValueError):
         await manager.store_key("outage", "openai", secrets.token_urlsafe(24))
-    if hasattr(manager, "store"):
-        await manager.store.client.aclose()
+    await close_db_engine()

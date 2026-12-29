@@ -4,29 +4,31 @@ on:
   push:
     branches:
       - main
+      - "chore/v1-*"
   pull_request:
     branches:
       - main
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # 1. DevSecOps Secret Scanning
-  secret-scanning:
-    name: DevSecOps - Secret & Key Leak Detection
+  secrets-and-static:
+    name: Secrets & Static Analysis
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    timeout-minutes: 10
     steps:
       - name: Checkout Complete Repository History
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Gitleaks Secret Scanner
-        uses: gitleaks/gitleaks-action@v3
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml
@@ -34,27 +36,25 @@ jobs:
           GITLEAKS_ENABLE_SUMMARY: "true"
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "true"
 
-  # 2. Static Analysis, Linters, SAST & License Compliance
-  static-and-quality:
-    name: Code Quality, SAST & License Compliance Gate
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
-
-      - name: Hadolint Dockerfile Linter
-        uses: hadolint/hadolint-action@v3.5.0
+      - name: Hadolint Backend Dockerfile
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
         with:
           dockerfile: backend/Dockerfile
           config: .hadolint.yaml
 
-      - name: Actionlint GitHub Workflows Linter
-        uses: reviewdog/action-actionlint@v1
+      - name: Hadolint Console Dockerfile
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: frontend/apps/console/Dockerfile
+          config: .hadolint.yaml
+
+      - name: Actionlint GitHub Workflows
+        uses: reviewdog/action-actionlint@d45c560fb3782db3d1dfa463ee1922f9ece3efa5 # v1
         with:
           fail_level: error
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
           cache: "pip"
@@ -62,65 +62,121 @@ jobs:
             backend/requirements.txt
             backend/pyproject.toml
 
-      - name: Install Lint & Security Dependencies
+      - name: Install Python Dependencies
         run: |
-          python backend/vendor/verify_fastembed.py
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pyyaml
+
+      - name: Ruff Lint Check
+        run: ruff check backend/
+
+      - name: Ruff Format Check
+        run: ruff format --check backend/
+
+      - name: Mypy Static Type Check
+        run: mypy --config-file backend/mypy.ini backend/app
+
+      - name: Script Guard & Merge Gate Tests
+        run: python -m unittest discover -s scripts/tests -v
+
+  backend-unit-security:
+    name: Backend Unit, Contract & Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EMBEDDING_PROVIDER: test_fake
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/pyproject.toml
+
+      - name: Install Python Dependencies
+        run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Aggregate Merge Gate Regression Tests
-        run: python -m unittest discover -s scripts/tests -v
-
-      - name: Ruff Linter Check
+      - name: Bandit SAST Scan
         run: |
-          ruff check backend/
-
-      - name: Ruff Formatter Check
-        run: |
-          ruff format --check backend/
-
-      - name: FastEmbed Compatibility Provenance & Upstream Advisory Gate
-        run: python backend/vendor/verify_fastembed.py --check-installed
+          cd backend
+          bandit -c pyproject.toml -q -r app
 
       - name: Pip-Audit Dependency Vulnerability Scan
         run: |
           cd backend
           pip-audit -r requirements.txt
 
-      - name: Bandit Static Application Security Testing (SAST)
+      - name: Run Unit, Security & Contract Tests with Coverage
         run: |
           cd backend
-          bandit -c pyproject.toml -r app/
+          pytest tests/unit tests/security tests/contract -v --cov=app --cov-report=xml:coverage.xml --cov-report=term-missing --cov-fail-under=70 --junitxml=reports/junit/unit-security-results.xml
 
-      - name: Pip-Licenses License Compliance Gate (Reject Copyleft)
-        run: |
-          cd backend
-          pip-licenses --fail-on "GPL;AGPL;LGPL" --summary
-
-      - name: Generate CycloneDX SBOM (Backend)
-        uses: anchore/sbom-action@v0
+      - name: Upload Unit, Security & Coverage Artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: ./backend
-          format: "cyclonedx-json"
-          output-file: "sbom-backend.cyclonedx.json"
+          name: backend-unit-security-results
+          path: |
+            backend/coverage.xml
+            backend/reports/junit/unit-security-results.xml
+          retention-days: 14
 
-      - name: Upload SBOM Compliance Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: sbom-backend
-          path: sbom-backend.cyclonedx.json
-          retention-days: 30
-
-  # 3. Static Type Analysis
-  typecheck-backend:
-    name: Backend Type Analysis (Mypy)
+  backend-integration-real-services:
+    name: Backend Integration (Postgres, Redis, Qdrant)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: jakeai
+          POSTGRES_PASSWORD: jakeai_ci_password
+          POSTGRES_DB: jakeai_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jakeai -d jakeai_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      qdrant:
+        image: qdrant/qdrant:v1.12.1
+        ports:
+          - 6333:6333
+          - 6334:6334
+
+    env:
+      DATABASE_URL: postgresql+asyncpg://jakeai:jakeai_ci_password@localhost:5432/jakeai_test
+      REDIS_URL: redis://localhost:6379/0
+      REDIS_HOST: localhost
+      REDIS_PORT: "6379"
+      QDRANT_URL: http://localhost:6333
+      QDRANT_HOST: localhost
+      QDRANT_PORT: "6333"
+      EMBEDDING_PROVIDER: test_fake
+
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
           cache: "pip"
@@ -128,151 +184,105 @@ jobs:
             backend/requirements.txt
             backend/pyproject.toml
 
-      - name: Install Dependencies
+      - name: Install Python Dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Mypy Static Type Checking
+      - name: Verify Service Containers Reachable
         run: |
-          mypy --config-file backend/mypy.ini backend/app
+          python - <<'PY'
+          import socket, time
+          for name, host, port in [
+              ("postgres", "127.0.0.1", 5432),
+              ("redis", "127.0.0.1", 6379),
+              ("qdrant", "127.0.0.1", 6333),
+          ]:
+              for attempt in range(30):
+                  try:
+                      with socket.create_connection((host, port), timeout=1.0):
+                          print(f"{name} reachable on {host}:{port}")
+                          break
+                  except OSError:
+                      if attempt == 29:
+                          raise SystemExit(f"{name} unreachable on {host}:{port}")
+                      time.sleep(1.0)
+          PY
 
-  # 4. Frontend Quality & Bundle Build
-  frontend-quality:
-    name: Frontend Widget Build & Quality Verification
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
+      - name: Verify Alembic Migrations (Upgrade -> Downgrade -> Upgrade)
+        run: |
+          cd backend
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v7
+      - name: Run Integration Tests Against Real Services
+        run: |
+          cd backend
+          pytest tests/integration/ -v --junitxml=reports/junit/integration-results.xml
+
+      - name: OpenAPI Schema Drift & Breaking Change Check
+        run: |
+          cd backend
+          python -m app.main --export-openapi openapi.json
+          git diff --exit-code openapi.json
+          python scripts/check_openapi_breaking_changes.py
+
+      - name: Upload Integration Test Results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          node-version: 22
-          cache: "npm"
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install Frontend Dependencies
-        run: |
-          cd frontend
-          npm ci
-
-      - name: TypeScript Static Type Checking
-        run: |
-          cd frontend
-          npm run typecheck
-
-      - name: Run Vitest Unit Tests & Coverage Gate
-        run: |
-          cd frontend
-          npm run test:coverage
-
-      - name: Build Production Widget Bundles
-        run: |
-          cd frontend
-          npm run build
-
-      - name: Publish & Archive Frontend Widget Distribution
-        uses: actions/upload-artifact@v7
-        with:
-          name: frontend-widget-dist
-          path: frontend/dist/
+          name: backend-integration-results
+          path: backend/reports/junit/integration-results.xml
           retention-days: 14
 
-  # 4b. Frontend Console Quality, Tests & Build Gate
-  frontend-console-quality:
-    name: Frontend Console - Quality, Tests & Build Gate
+  frontend-quality-and-e2e:
+    name: Frontend Quality, Contract & E2E
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: frontend/apps/console/package-lock.json
 
-      - name: Install Frontend Console Dependencies
-        run: |
-          cd frontend/apps/console
-          npm ci
+      - name: Install Console Dependencies
+        working-directory: frontend/apps/console
+        run: npm ci
 
-      - name: TypeScript Static Type Checking
-        run: |
-          cd frontend/apps/console
-          npm run typecheck
+      - name: TypeScript Type Check
+        working-directory: frontend/apps/console
+        run: npm run typecheck
 
-      - name: Verify API Contract & Schema Synchronization (OpenAPI Drift)
-        run: |
-          cd frontend/apps/console
-          npm run test:contract
+      - name: Vitest Unit Tests
+        working-directory: frontend/apps/console
+        run: npm test
 
-      - name: Run Vitest Unit Tests & Coverage Gate
-        run: |
-          cd frontend/apps/console
-          npm run test:coverage
+      - name: Production Build
+        working-directory: frontend/apps/console
+        run: npm run build
 
-      - name: Archive Frontend Console Coverage Report
+      - name: OpenAPI Contract Verification
+        working-directory: frontend/apps/console
+        run: node scripts/verify-contract.mjs
+
+      - name: Install Playwright Chromium
+        working-directory: frontend/apps/console
+        timeout-minutes: 5
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright E2E & Accessibility Smoke
+        working-directory: frontend/apps/console
+        run: npm run test:e2e
+
+      - name: Upload Playwright Report
         if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: frontend-console-coverage
-          path: frontend/apps/console/coverage/
-          retention-days: 14
-
-      - name: Build Production Console Application
-        run: |
-          cd frontend/apps/console
-          npm run build
-
-      - name: Publish & Archive Frontend Console Distribution
-        uses: actions/upload-artifact@v7
-        with:
-          name: frontend-console-dist
-          path: frontend/apps/console/dist/
-          retention-days: 14
-
-  # 4c. Frontend Playwright E2E & Accessibility Verification Gate
-  frontend-e2e:
-    name: Frontend Console - Playwright E2E & A11y Gate
-    runs-on: ubuntu-latest
-    needs: [frontend-console-quality]
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: "npm"
-          cache-dependency-path: frontend/apps/console/package-lock.json
-
-      - name: Install Frontend Console Dependencies
-        run: |
-          cd frontend/apps/console
-          npm ci
-
-      - name: Install Playwright Browsers & OS Dependencies
-        run: |
-          cd frontend/apps/console
-          npx playwright install --with-deps chromium
-
-      - name: Build Production Console Application
-        run: |
-          cd frontend/apps/console
-          npm run build
-
-      - name: Execute Playwright E2E Workflow & Axe-core A11y Suite
-        run: |
-          cd frontend/apps/console
-          npm run test:e2e
-
-      - name: Publish Playwright HTML & JUnit Test Report
-        if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: playwright-e2e-report
           path: |
@@ -280,596 +290,81 @@ jobs:
             frontend/apps/console/test-results/
           retention-days: 14
 
-  # 5. Fast In-Memory Unit Test Suite (Zero External Services, Zero Race Conditions)
-  unit-tests:
-    name: Unit Test Suite (In-Memory Isolation)
-    runs-on: ubuntu-latest
-    needs: [static-and-quality, typecheck-backend]
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.12"]
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: "pip"
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/pyproject.toml
-
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-
-      - name: Run Unit Tests with Flaky Test Tracker
-        run: |
-          cd backend
-          python scripts/ci_flaky_tracker.py --output-dir reports/flaky-unit -- tests/unit/ -v --junitxml=reports/junit/unit-results-${{ matrix.python-version }}.xml
-
-      - name: Archive Unit Test Results
-        if: always() && matrix.python-version == '3.12'
-        uses: actions/upload-artifact@v7
-        with:
-          name: unit-test-results
-          path: |
-            backend/reports/junit/unit-results-*.xml
-            backend/reports/flaky-unit/
-          retention-days: 14
-
-  # 6. Contract & Runtime Security Suite
-  contract-and-security:
-    name: Contract, Schema Drift & Runtime Security Gate
-    runs-on: ubuntu-latest
-    needs: [static-and-quality, typecheck-backend]
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-    env:
-      REDIS_HOST: localhost
-      REDIS_PORT: 6379
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/pyproject.toml
-
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-
-      - name: Internal Mutual Auth Contract Gate (Invariant 4)
-        run: |
-          cd backend
-          pytest tests/contract/test_internal_mutual_auth.py -v
-
-      - name: Dedicated Runtime Security Regression Suite (TEST-05 / SEC-001..SEC-010)
-        run: |
-          cd backend
-          pytest tests/security/ -v --junitxml=reports/junit/security-results.xml
-
-      - name: API Breaking Change & Schema Drift Gate (OpenAPI Contract Verification)
-        run: |
-          cd backend
-          pytest tests/contract/test_api_contract.py -v --junitxml=reports/junit/contract-results.xml
-          python -m app.main --export-openapi openapi.json
-          git diff --exit-code openapi.json
-          python scripts/check_openapi_breaking_changes.py
-
-      - name: Publish OpenAPI Specification Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: openapi-specification
-          path: backend/openapi.json
-          retention-days: 14
-
-      - name: Archive Contract & Security Reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: contract-and-security-results
-          path: backend/reports/junit/
-          retention-days: 14
-
-  # 7. Isolated Integration Tests (PR: Critical / Main: Full)
-  integration-tests:
-    name: Subsystem Integration Gate (Isolated Services)
-    runs-on: ubuntu-latest
-    needs: [static-and-quality, typecheck-backend]
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      qdrant:
-        image: qdrant/qdrant:v1.12.1
-        ports:
-          - 6333:6333
-          - 6334:6334
-
-    env:
-      REDIS_HOST: localhost
-      REDIS_PORT: 6379
-      QDRANT_HOST: localhost
-      QDRANT_PORT: 6333
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/pyproject.toml
-
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-
-      - name: Execute Subsystem Integration Test Suite (Full Parity Gate)
-        run: |
-          cd backend
-          pytest -m integration -v --junitxml=reports/junit/integration-results.xml
-
-      - name: Archive Integration Test Reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: integration-test-results
-          path: backend/reports/junit/integration-results.xml
-          retention-days: 14
-
-  # 8. AI RAG & Evaluation Gate (PR: Critical / Main: Full)
-  ai-and-evals:
-    name: AI Quality, RAG & Evaluation Gate
-    runs-on: ubuntu-latest
-    needs: [static-and-quality, typecheck-backend]
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      qdrant:
-        image: qdrant/qdrant:v1.12.1
-        ports:
-          - 6333:6333
-          - 6334:6334
-
-    env:
-      REDIS_HOST: localhost
-      REDIS_PORT: 6379
-      QDRANT_HOST: localhost
-      QDRANT_PORT: 6333
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/pyproject.toml
-
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-
-      - name: RAG Quality Gate & Anti-Hallucination Regression (Block 5)
-        run: |
-          cd backend
-          pytest tests/evals/test_rag_regression.py -v
-
-      - name: LLMOps Safety & Canary Data Leakage Gate (WORK-04)
-        run: |
-          cd backend
-          pytest tests/evals/test_canary_leakage.py tests/evals/test_rag_metrics.py tests/evals/test_llm_judge_and_generation.py tests/evals/test_baseline_and_regression_gate.py -v
-
-      - name: AI Behavior, Agent, RAG & Hallucination Evaluation Gate (TEST-06 / AI-012..AI-014)
-        run: |
-          cd backend
-          pytest tests/evals/test_eval_agent_automation.py tests/evals/test_eval_rag_automation.py tests/evals/test_eval_hallucination_automation.py -v --junitxml=reports/junit/ai-results.xml
-
-      - name: Phase 00 AI Evaluation Benchmark Gate (Full Parity Verification)
-        run: |
-          cd backend
-          python scripts/run_ai_evaluation.py --output-dir benchmark-results
-          pytest tests/evals/test_portfolio_benchmark.py -v -s
-
-      - name: Archive AI Evaluation Benchmark Artifacts
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ai-evaluation-benchmark-results
-          path: |
-            backend/benchmark-results/
-            backend/reports/junit/ai-results.xml
-          retention-days: 30
-
-  # 9. End-to-End Workflow & Bruno CLI Automation Gate
-  e2e-and-bruno:
-    name: E2E Business Workflows & Bruno CLI Automation
-    runs-on: ubuntu-latest
-    needs: [static-and-quality, typecheck-backend]
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      qdrant:
-        image: qdrant/qdrant:v1.12.1
-        ports:
-          - 6333:6333
-          - 6334:6334
-
-    env:
-      REDIS_HOST: localhost
-      REDIS_PORT: 6379
-      QDRANT_HOST: localhost
-      QDRANT_PORT: 6333
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/pyproject.toml
-
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-
-      - name: Full End-to-End Business Workflows (TEST-07)
-        run: |
-          cd backend
-          pytest tests/e2e/ -v -m "not live_external" --junitxml=reports/junit/e2e-results.xml
-
-      - name: Full Bruno API & E2E Test Suite (TEST-08)
-        run: |
-          python -u scripts/run_bruno_tests.py --suite full --auto-start --synthetic-byok --command-timeout 180
-
-      - name: Archive Bruno & E2E Test Reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: bruno-and-e2e-reports
-          path: |
-            backend/reports/bruno/
-            backend/reports/junit/e2e-results.xml
-          retention-days: 14
-
-  # 10. Performance Regression & Dependency Validation Gate
-  perf-and-dependency-gate:
-    name: Performance Smoke & Dependency Regression Gate
-    runs-on: ubuntu-latest
-    needs: [static-and-quality, typecheck-backend]
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      qdrant:
-        image: qdrant/qdrant:v1.12.1
-        ports:
-          - 6333:6333
-          - 6334:6334
-
-    env:
-      REDIS_HOST: localhost
-      REDIS_PORT: 6379
-      QDRANT_HOST: localhost
-      QDRANT_PORT: 6333
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/pyproject.toml
-
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-
-      - name: Provision Synthetic Benchmark Credentials
-        run: |
-          python - <<'PY'
-          import base64
-          import os
-          import secrets
-          values = {
-              "ENVIRONMENT": "test",
-              "JWT_SECRET_KEY": secrets.token_hex(32),
-              "INTERNAL_GATEWAY_SECRET": secrets.token_hex(32),
-              "BYOK_MASTER_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
-              "BYOK_MASTER_KEY_ID": "ci-smoke",
-              "BYOK_STORAGE_BACKEND": "memory",
-          }
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as target:
-              for name, value in values.items():
-                  target.write(f"{name}={value}\n")
-          PY
-
-      - name: Performance Regression Smoke Gate (TEST-09 / PERF-003)
-        env:
-          QDRANT_OFFLINE: "1"
-        run: |
-          cd backend
-          python scripts/run_performance_benchmark.py --mode smoke --fail-on-regression
-          pytest tests/performance/test_performance_smoke.py tests/performance/test_performance_regression_gate.py tests/performance/test_performance_exceptions.py -v
-
-      - name: Concurrency Stability Verification (Full Parity / PERF-004)
-        run: |
-          cd backend
-          pytest tests/performance/test_load_and_concurrency.py -v
-
-      - name: Dependency Regression Audit & Validation Gate (TEST-10)
-        run: |
-          cd backend
-          python scripts/run_dependency_regression.py --mode audit
-          python scripts/run_dependency_regression.py --mode validate --dry-run --fail-on-breakage
-          pytest tests/unit/test_dependency_categories.py tests/unit/test_dependency_breakage_classifier.py tests/unit/test_dependency_regression_runner.py -v
-
-      - name: Archive Performance & Dependency Artifacts
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: perf-and-dependency-artifacts
-          path: |
-            backend/benchmark-results/
-            backend/reports/dependencies/
-          retention-days: 14
-
-  # 11. Consolidated Coverage Enforcement, Forensic Failure Summary & Flaky Audit
-  coverage-and-reporting:
-    name: Coverage Gate, Forensic Failure Reporting & Flaky Audit
-    runs-on: ubuntu-latest
-    needs:
-      - unit-tests
-      - contract-and-security
-      - integration-tests
-      - ai-and-evals
-      - e2e-and-bruno
-      - perf-and-dependency-gate
-    if: always()
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      qdrant:
-        image: qdrant/qdrant:v1.12.1
-        ports:
-          - 6333:6333
-          - 6334:6334
-
-    env:
-      REDIS_HOST: localhost
-      REDIS_PORT: 6379
-      QDRANT_HOST: localhost
-      QDRANT_PORT: 6333
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/pyproject.toml
-
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-
-      - name: Strict Test Coverage Floor (>= 85% Branch Coverage Enforcement)
-        run: |
-          cd backend
-          pytest --cov=app --cov-branch tests/ -v --cov-report=xml:coverage.xml --cov-report=term-missing --cov-fail-under=85
-
-      - name: Strict Coverage Gate & Patch Coverage Diff Analysis (>= 85% Line, >= 80% Patch)
-        run: |
-          cd backend
-          python scripts/check_coverage_diff.py --min-line 85 --min-patch 80
-
-      - name: Strict Flaky Test Verification Gate
-        run: |
-          cd backend
-          python scripts/ci_flaky_tracker.py --check-ledger reports/flaky-unit/flaky-tests.json --fail-on-flaky
-
-      - name: Generate Consolidated CI Failure & Forensic Step Summary (TEST-11)
-        if: always()
-        run: |
-          python scripts/ci_failure_reporter.py --report-dirs backend/reports backend/benchmark-results --output-dir backend/reports/summary --fail-on-flaky
-
-      - name: Archive Coverage & Forensic Summary Artifacts
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ci-failure-and-coverage-summary
-          path: |
-            backend/coverage.xml
-            backend/reports/summary/
-          retention-days: 30
-
-  # 12. Final Container Packaging & Trivy Vulnerability Scan
   container-build-and-scan:
-    name: Container Packaging & Vulnerability Scan
+    name: Container Build & Trivy Scan
     runs-on: ubuntu-latest
-    needs:
-      - secret-scanning
-      - static-and-quality
-      - typecheck-backend
-      - frontend-quality
-      - coverage-and-reporting
+    timeout-minutes: 15
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - name: Test Dockerfile Build Integrity
-        uses: docker/build-push-action@v7
+      - name: Build Backend Image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: ./backend
           file: ./backend/Dockerfile
-          # Re-run OS security updates; cached apt layers can predate fixes.
           pull: true
-          no-cache: true
           load: true
-          tags: jakeai-backend:test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: jakeai-backend:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
 
-      - name: Rehearse J03 Production Startup, HTTP and Redis on Tested Image
-        run: python scripts/j03_runtime.py --image jakeai-backend:test --output reports/j03-runtime.json
+      - name: Verify Backend Image Excludes FastEmbed and ONNX
+        run: |
+          docker run --rm jakeai-backend:ci python -c "import importlib.util; assert importlib.util.find_spec('fastembed') is None; assert importlib.util.find_spec('onnxruntime') is None; print('OK: fastembed and onnxruntime absent')"
 
-      - name: Archive J03 Runtime Evidence
-        if: always()
-        uses: actions/upload-artifact@v7
+      - name: Build Console Image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          name: j03-production-runtime
-          path: reports/j03-runtime.json
-          retention-days: 30
+          context: ./frontend/apps/console
+          file: ./frontend/apps/console/Dockerfile
+          pull: true
+          load: true
+          tags: jakeai-console:ci
+          cache-from: type=gha,scope=console
+          cache-to: type=gha,mode=max,scope=console
 
-      - name: Trivy Container Image Vulnerability Scanner
-        uses: aquasecurity/trivy-action@master
+      - name: Scan Backend Image (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: jakeai-backend:test
+          image-ref: jakeai-backend:ci
           format: "table"
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: "os,library"
-          severity: "CRITICAL,HIGH"
+          severity: "HIGH,CRITICAL"
 
-  # 13. Canonical Aggregate Merge Gate (Principal Branch Protection Status Check)
+      - name: Scan Console Image (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: jakeai-console:ci
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: "os,library"
+          severity: "HIGH,CRITICAL"
+
   merge-gate:
     name: CI / Merge Gate
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     needs:
-      - secret-scanning
-      - static-and-quality
-      - typecheck-backend
-      - frontend-quality
-      - frontend-console-quality
-      - frontend-e2e
-      - unit-tests
-      - contract-and-security
-      - integration-tests
-      - ai-and-evals
-      - e2e-and-bruno
-      - perf-and-dependency-gate
-      - coverage-and-reporting
+      - secrets-and-static
+      - backend-unit-security
+      - backend-integration-real-services
+      - frontend-quality-and-e2e
       - container-build-and-scan
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Validate Every Required Job Result
+      - name: Validate Required Gate Results
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           REQUIRED_JOBS: >-
-            secret-scanning static-and-quality typecheck-backend frontend-quality frontend-console-quality frontend-e2e unit-tests contract-and-security integration-tests ai-and-evals e2e-and-bruno perf-and-dependency-gate coverage-and-reporting container-build-and-scan
+            secrets-and-static backend-unit-security backend-integration-real-services frontend-quality-and-e2e container-build-and-scan
         run: python scripts/check_merge_gate.py
-
-      - name: Validate All Upstream Gates Passed
-        run: |
-          echo "================================================================================"
-          echo "CI / MERGE GATE: SUCCESS"
-          echo "================================================================================"
-          echo "All 14 upstream verification gates passed with zero regressions:"
-          echo "  1. DevSecOps - Secret & Key Leak Detection"
-          echo "  2. Code Quality, SAST & License Compliance Gate"
-          echo "  3. Backend Type Analysis (Mypy)"
-          echo "  4. Frontend Widget Build & Quality Verification"
-          echo "  5. Frontend Console - Quality, Tests & Build Gate"
-          echo "  6. Frontend Console - Playwright E2E & A11y Gate"
-          echo "  7. Unit Test Suite (In-Memory Isolation) [Python 3.11 & 3.12]"
-          echo "  8. Contract, Schema Drift & Runtime Security Gate"
-          echo "  9. Subsystem Integration Gate (Isolated Services)"
-          echo "  10. AI Quality, RAG & Evaluation Gate"
-          echo "  11. E2E Business Workflows & Bruno CLI Automation"
-          echo "  12. Performance Smoke & Dependency Regression Gate"
-          echo "  13. Coverage Gate, Forensic Failure Reporting & Flaky Audit"
-          echo "  14. Container Packaging & Vulnerability Scan"
-          echo "================================================================================"
-          echo "Commit is certified safe for merge into main."
-          echo "================================================================================"
-

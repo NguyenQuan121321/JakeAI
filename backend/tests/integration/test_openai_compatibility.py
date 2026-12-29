@@ -45,8 +45,31 @@ def test_models_catalog_authenticated() -> None:
     assert "claude-3-5-sonnet" in model_ids
 
 
-def test_chat_completions_root_proxy() -> None:
+def test_chat_completions_root_proxy(monkeypatch) -> None:
     """POST /v1/chat/completions processes completions with OpenAI structure."""
+    from unittest.mock import AsyncMock
+
+    from app.providers.base import ProviderCacheTelemetry, UpstreamLLMResponse
+
+    async def genuine_upstream(*args: Any, **kwargs: Any) -> UpstreamLLMResponse:
+        return UpstreamLLMResponse(
+            text="Q3 gross margins expanded by 240 bps YoY.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                input_tokens=15,
+                output_tokens=10,
+                total_tokens=25,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.services.ai_gateway.call_upstream_llm_detailed",
+        AsyncMock(side_effect=genuine_upstream),
+    )
+
     headers = get_auth_headers(tenant_id="tenant-root-proxy")
     payload = {
         "model": "gemini-1.5-flash",
@@ -103,13 +126,20 @@ def test_chat_completions_exact_caching(monkeypatch) -> None:
         "messages": [{"role": "user", "content": unique_prompt}],
     }
 
-    # First call: miss
-    res1 = client.post("/v1/chat/completions", headers=headers, json=payload)
-    assert res1.status_code == 200
-    assert not res1.json()["cached"]
+    from app.core.config import get_settings
 
-    # Second call: hit
-    res2 = client.post("/v1/chat/completions", headers=headers, json=payload)
-    assert res2.status_code == 200
-    assert res2.json()["cached"] is True
-    assert res2.json()["usage"]["prompt_tokens"] == 0
+    monkeypatch.setenv("EXACT_CACHE_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        # First call: miss
+        res1 = client.post("/v1/chat/completions", headers=headers, json=payload)
+        assert res1.status_code == 200
+        assert not res1.json()["cached"]
+
+        # Second call: hit
+        res2 = client.post("/v1/chat/completions", headers=headers, json=payload)
+        assert res2.status_code == 200
+        assert res2.json()["cached"] is True
+        assert res2.json()["usage"]["prompt_tokens"] == 0
+    finally:
+        get_settings.cache_clear()

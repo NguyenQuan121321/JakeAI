@@ -269,12 +269,17 @@ def test_auth_algorithm_none_rejected() -> None:
 
 def test_auth_key_rotation_accepts_previous_secret(monkeypatch):
     import secrets
+    from datetime import UTC, datetime
 
     settings = get_settings()
     previous = base64.b64encode(secrets.token_bytes(32)).decode()
     monkeypatch.setattr(settings, "JWT_SECRET_PREVIOUS", previous)
     monkeypatch.setattr(settings, "JWT_PREVIOUS_KEY_ID", "previous")
-    monkeypatch.setattr(settings, "JWT_PREVIOUS_LAST_ISSUED_AT", int(time.time()))
+    monkeypatch.setattr(
+        settings,
+        "JWT_PREVIOUS_LAST_ISSUED_AT",
+        datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
     token = _mint_jwt(secret=previous, headers={"kid": "previous"})
     context = verify_finnapigo_jwt(token)
     assert context.user_id == "42" and context.tenant_id == "tenant-sec-auth"
@@ -442,28 +447,7 @@ def test_auth_internal_perimeter_secret_validation() -> None:
     assert verify_internal_perimeter_secret(req_replay) is False
 
 
-# ==============================================================================
-# 10. Billing Webhook HMAC Authentication
-# ==============================================================================
-
-
-@pytest.mark.asyncio
-async def test_auth_payos_webhook_invalid_signature_rejected() -> None:
-    """PayOS webhook rejects invalid HMAC signatures with HTTP 400."""
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        resp = await client.post(
-            "/api/v1/billing/webhook",
-            json={
-                "code": "00",
-                "desc": "success",
-                "data": {"orderCode": 99999, "amount": 100000},
-                "signature": "forged_or_invalid_signature_hex",
-            },
-        )
-        assert resp.status_code == 400
-        assert "invalid" in resp.json()["detail"].lower()
+# Billing webhook endpoint was removed in J2.
 
 
 @pytest.mark.parametrize("environment", ["development", "test", "local", "production"])

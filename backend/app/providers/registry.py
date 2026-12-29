@@ -6,12 +6,14 @@ import logging
 
 from app.providers.anthropic import AnthropicAdapter
 from app.providers.base import LLMProvider, ModelCapabilities, ModelCapabilityCatalog
-from app.providers.deepseek import DeepSeekAdapter
 from app.providers.gemini import GeminiAdapter
-from app.providers.groq import GroqAdapter
-from app.providers.local import LocalModelAdapter
-from app.providers.openai import OpenAIAdapter
-from app.providers.openrouter import OpenRouterAdapter
+from app.providers.openai_compatible import (
+    DeepSeekAdapter,
+    GroqAdapter,
+    LocalModelAdapter,
+    OpenAIAdapter,
+    OpenRouterAdapter,
+)
 
 logger = logging.getLogger(__name__)
 

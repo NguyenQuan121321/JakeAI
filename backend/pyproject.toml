@@ -23,19 +23,22 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
     "pydantic>=2.10.0",
     "pydantic-settings>=2.6.0",
-    "langgraph>=0.2.60",
-    "langchain>=0.3.14",
-    "langchain-core>=0.3.29",
     "pyjwt[crypto]>=2.10.0",
     "cryptography>=44.0.0",
     "redis[hiredis]>=5.2.1",
     "qdrant-client>=1.12.1",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
     "httpx>=0.28.1",
     "tiktoken>=0.8.0",
+    "pypdf>=7.0.0",
+    "python-multipart>=0.0.37",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "aiosqlite>=0.20",
     "pytest>=8.3.4",
     "pytest-asyncio>=0.25.0",
     "pytest-cov>=6.0.0",

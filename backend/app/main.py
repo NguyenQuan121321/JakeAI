@@ -18,7 +18,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.api.v1.api import api_router
-from app.api.v1.endpoints import coding, gateway
+from app.api.v1.endpoints import gateway
 from app.api.v1.endpoints.health import (
     HealthResponse,
     check_health,
@@ -54,13 +54,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     yield
     logger.info("JakeAI platform shutting down, releasing resources...")
     from app.optimizer.semantic_cache import get_semantic_cache_manager
-    from app.rag.tasks import get_task_manager
     from app.services.ai_gateway import get_quota_manager
 
     for manager in (
         get_quota_manager(),
         get_semantic_cache_manager(),
-        get_task_manager(),
     ):
         client = getattr(manager, "redis_client", None)
         if client is not None:
@@ -68,18 +66,15 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
                 await client.aclose()
             manager.redis_client = None
     from app.core import byok
-    from app.core.byok_storage import RedisStore
+    from app.db.session import close_db_engine
 
     identity_client = getattr(_app.state, "identity_client", None)
     if identity_client is not None:
         await identity_client.close()
         del _app.state.identity_client
 
-    if byok._byok_manager is not None and isinstance(
-        byok._byok_manager.store, RedisStore
-    ):
-        await byok._byok_manager.store.client.aclose()
-        byok._byok_manager = None
+    byok._byok_manager = None
+    await close_db_engine()
 
 
 def create_application() -> FastAPI:
@@ -265,11 +260,6 @@ def create_application() -> FastAPI:
         gateway.router, prefix="/v1", tags=["OpenAI Compatible AI Gateway"]
     )
 
-    # Mount ADR-001 Internal Coding Resume Bridge (/internal/v1/coding/resume)
-    app.include_router(
-        coding.router, prefix="/internal/v1/coding", tags=["Internal Coding Bridge"]
-    )
-
     def custom_openapi() -> dict[str, Any]:
         """Generate custom OpenAPI schema with FinnApiGo security schemes."""
         if app.openapi_schema:
@@ -289,7 +279,13 @@ def create_application() -> FastAPI:
                     "name": "Chat",
                     "description": (
                         "Server-Sent Events (SSE) streaming chat endpoints "
-                        "powered by LangGraph"
+                        "powered by the Canonical AI Orchestrator"
+                    ),
+                },
+                {
+                    "name": "Conversations",
+                    "description": (
+                        "Persistent tenant- and owner-scoped chat thread history"
                     ),
                 },
                 {
@@ -305,21 +301,9 @@ def create_application() -> FastAPI:
                     ),
                 },
                 {
-                    "name": "DevOps Bot",
-                    "description": (
-                        "Automated PR review, diff pruning, and changelog generation"
-                    ),
-                },
-                {
                     "name": "AI Gateway",
                     "description": (
                         "OpenAI-compatible inference reverse proxy with caching and token quotas"
-                    ),
-                },
-                {
-                    "name": "Billing",
-                    "description": (
-                        "VietQR and PayOS webhook payment processing and subscription tier management"
                     ),
                 },
                 {
@@ -333,6 +317,11 @@ def create_application() -> FastAPI:
 
         # Ensure components and securitySchemes exist
         components = openapi_schema.setdefault("components", {})
+        schemas = components.setdefault("schemas", {})
+        if "DocumentIngestRequest" not in schemas:
+            from app.rag.ingestion import DocumentIngestRequest
+
+            schemas["DocumentIngestRequest"] = DocumentIngestRequest.model_json_schema()
         security_schemes = components.setdefault("securitySchemes", {})
 
         # Define FinnApiGo JWT Bearer authentication scheme

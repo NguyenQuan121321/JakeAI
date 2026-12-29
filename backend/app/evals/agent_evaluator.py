@@ -19,12 +19,11 @@ Provides programmatic, non-brittle evaluation of the 14 agent orchestration dime
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from pydantic import BaseModel, Field
 
-if TYPE_CHECKING:
-    from app.agent.domain.contracts import ExecutionPlan
+ExecutionPlan = Any
 
 
 class AgentEvaluationResult(BaseModel):

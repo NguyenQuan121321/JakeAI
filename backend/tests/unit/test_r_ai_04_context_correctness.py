@@ -34,8 +34,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from pydantic import BaseModel, Field
 
-from app.agent.memory.base import MemoryEntry, MemoryScope
 from app.main import app
 from app.optimizer.bpe_tokenizer import (
     ContextBudgetExceededError,
@@ -48,6 +48,26 @@ from app.rag.models import (
     DocumentChunk,
 )
 from app.rag.pipeline import RAGPipeline
+
+
+class MemoryEntry(BaseModel):
+    entry_id: str = ""
+    key: str
+    value: str
+    summary: str | None = None
+    tenant_id: str = ""
+    scope: str = "verified"
+    verified: bool = True
+    created_at: float | None = None
+    expires_at: float | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class MemoryScope:
+    VERIFIED = "verified"
+    EPISODIC = "episodic"
+    LONG_TERM = "long_term"
+    SHORT_TERM = "short_term"
 
 
 @pytest.fixture
@@ -822,8 +842,19 @@ async def test_scenario_18_rag_pipeline_end_to_end_context_envelope() -> None:
 @pytest.mark.asyncio
 async def test_scenario_19_public_http_rag_generate_endpoint_context_correctness(
     auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify /api/v1/rag/generate returns envelope_tokens and zero leaked scores over real HTTP boundary."""
+    import app.rag.pipeline as pipeline_mod
+
+    monkeypatch.setattr(
+        pipeline_mod,
+        "call_upstream_llm",
+        AsyncMock(
+            return_value="Operating cash flow was $48,000,000 for the third quarter of 2023."
+        ),
+    )
+
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://testserver",

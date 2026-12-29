@@ -30,8 +30,7 @@ from app.performance.profiler import (
 from app.rag.context_selector import get_context_selector
 from app.rag.embedding import TestOnlyFakeEmbeddingProvider
 from app.rag.models import DocumentChunk
-from app.rag.reranker import CrossEncoderReranker
-from app.rag.retriever import HybridRetriever
+from app.rag.retriever import DenseRetriever
 from app.rag.vector_store import QdrantVectorStore
 
 logger = logging.getLogger(__name__)
@@ -70,10 +69,7 @@ async def run_concurrent_rag_scenario(
         if not is_live:
             vector_store._client = False
 
-    fast_reranker = CrossEncoderReranker(
-        cross_encoder_fn=lambda _q, docs: [0.95 - (0.01 * i) for i in range(len(docs))]
-    )
-    retriever = HybridRetriever(vector_store=vector_store, reranker=fast_reranker)
+    retriever = DenseRetriever(vector_store=vector_store)
     selector = get_context_selector()
     semaphore = asyncio.Semaphore(concurrency)
 

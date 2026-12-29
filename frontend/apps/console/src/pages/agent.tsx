@@ -23,14 +23,11 @@ import { OrchestrationCanvas } from "@/components/agent-canvas/orchestration-can
 import { NodePalette } from "@/components/agent-canvas/node-palette";
 import { NodeInspector } from "@/components/agent-canvas/node-inspector";
 import { EventTimeline } from "@/components/agent-canvas/event-timeline";
-import { ApprovalBanner } from "@/components/agent-canvas/approval-banner";
 import { agentService } from "@/api/services/agent.service";
 import {
   getCanonicalTopology,
-  planToGraph,
   applyEventToGraph,
   createTimelineEvent,
-  type ExecutionPlanDTO,
 } from "@/lib/agent-graph-adapter";
 import type {
   CanvasNode,
@@ -69,17 +66,6 @@ export default function AgentPage() {
   const [currentRun, setCurrentRun] = React.useState<RunState | null>(null);
   const [isExecuting, setIsExecuting] = React.useState(false);
   const [errorText, setErrorText] = React.useState<string | null>(null);
-
-  // Approval State
-  const [pendingApproval, setPendingApproval] = React.useState<{
-    taskId: string;
-    runId: string;
-    approvalId: string;
-    toolName: string;
-    reason?: string;
-    stepId?: string;
-    toolArgs?: Record<string, unknown>;
-  } | null>(null);
 
 
   // Graph State (@xyflow/react hooks)
@@ -125,7 +111,6 @@ export default function AgentPage() {
 
     setErrorText(null);
     setIsExecuting(true);
-    setPendingApproval(null);
     setSelectedNodeData(null);
 
     // Cancel existing stream if any
@@ -146,19 +131,10 @@ export default function AgentPage() {
 
       // 2. Start Run
       const run = await agentService.startRun(task.task_id, {
-        max_iterations: 10,
+        max_steps: 10,
         async_execution: true,
       });
       setCurrentRun(run);
-
-      // If run already has a structured plan from backend, adapt it to graph
-      if (run.plan) {
-        const planGraph = planToGraph(run.plan as unknown as ExecutionPlanDTO, run);
-        nodesRef.current = planGraph.nodes;
-        edgesRef.current = planGraph.edges;
-        setNodes(planGraph.nodes);
-        setEdges(planGraph.edges);
-      }
 
       // 3. Connect to real-time SSE stream
       await agentService.streamRunEvents({
@@ -190,27 +166,16 @@ export default function AgentPage() {
             }
           }
 
-          // Handle Approval Required
-          if (event.event_type === "approval_required" || event.event_type === "waiting_approval") {
-            const data = event.data || {};
-            setPendingApproval({
-              taskId: task.task_id,
-              runId: run.run_id,
-              approvalId: (data.approval_id as string) || "appr-pending",
-              toolName: (data.tool_name as string) || "dangerous_tool",
-              reason: (data.reason as string) || "Action requires operator approval",
-              stepId: (data.step_id as string) || undefined,
-              toolArgs: (data.arguments as Record<string, unknown>) || undefined,
-            });
-            setCurrentRun((prev) => ({ ...(prev || run), status: "waiting_approval" }));
-          }
-
           // Handle Terminal Statuses
-          if (["completed", "failed", "cancelled"].includes(event.event_type)) {
+          if (["completed", "failed", "cancelled", "done"].includes(event.event_type)) {
+            const finishStatus =
+              event.event_type === "done"
+                ? ((event.data?.finish_reason as string) === "cancelled" ? "cancelled" : "completed")
+                : event.event_type;
             setIsExecuting(false);
             setCurrentRun((prev) => ({
               ...(prev || run),
-              status: event.event_type as RunState["status"],
+              status: finishStatus as RunState["status"],
               final_output: (event.data?.output as string) || prev?.final_output || run.final_output,
               error: (event.data?.error as string) || prev?.error || run.error,
             }));
@@ -240,7 +205,6 @@ export default function AgentPage() {
       const updated = await agentService.cancelRun(currentTask.task_id, currentRun.run_id);
       setCurrentRun(updated);
       setIsExecuting(false);
-      setPendingApproval(null);
 
       if (runAbortController.current) {
         runAbortController.current.abort();
@@ -271,29 +235,6 @@ export default function AgentPage() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to cancel run";
       setErrorText(msg);
-    }
-  };
-
-  // Approval Decision Response
-  const handleApprovalDecided = (approved: boolean, rationale?: string) => {
-    setPendingApproval(null);
-    setTimelineEvents((prev) => [
-      ...prev,
-      {
-        id: `ev-appr-${Date.now()}`,
-        eventType: approved ? "approval_granted" : "approval_rejected",
-        timestamp: Date.now(),
-        taskId: currentTask?.task_id || "",
-        runId: currentRun?.run_id || "",
-        title: approved ? "Approval Granted" : "Approval Rejected",
-        description: rationale || (approved ? "Authorized by operator" : "Rejected by operator"),
-        status: approved ? "completed" : "failed",
-      },
-    ]);
-
-    if (!approved) {
-      setIsExecuting(false);
-      setCurrentRun((prev) => (prev ? { ...prev, status: "rejected" } : null));
     }
   };
 
@@ -438,21 +379,6 @@ export default function AgentPage() {
         </div>
       )}
 
-      {/* Approval Required Banner */}
-      {pendingApproval && (
-        <ApprovalBanner
-          taskId={pendingApproval.taskId}
-          runId={pendingApproval.runId}
-          approvalId={pendingApproval.approvalId}
-          toolName={pendingApproval.toolName}
-          reason={pendingApproval.reason}
-          stepId={pendingApproval.stepId}
-          toolArgs={pendingApproval.toolArgs}
-          onDecided={handleApprovalDecided}
-        />
-      )}
-
-
       {/* Main Workspace Body */}
       {viewMode === "canvas" ? (
         // 4-Pane Orchestration Layout
@@ -541,7 +467,7 @@ export default function AgentPage() {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
                 {[
                   { label: "Planning", icon: Layers, done: Boolean(currentRun) },
-                  { label: "Execution", icon: Zap, done: Boolean(currentRun && currentRun.status !== "created") },
+                  { label: "Execution", icon: Zap, done: Boolean(currentRun && currentRun.status !== "pending") },
                   { label: "Verification", icon: ShieldCheck, done: Boolean(currentRun?.status === "completed") },
                   { label: "Synthesis", icon: CheckCircle2, done: Boolean(currentRun?.final_output) },
                 ].map((st, idx) => {

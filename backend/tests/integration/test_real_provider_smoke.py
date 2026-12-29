@@ -22,13 +22,15 @@ from app.providers.base import (
     ProviderRequest,
     ProviderResponse,
 )
-from app.providers.deepseek import DeepSeekAdapter
 from app.providers.errors import ProviderAuthenticationError
 from app.providers.gemini import GeminiAdapter
-from app.providers.groq import GroqAdapter
-from app.providers.local import LocalModelAdapter
-from app.providers.openai import OpenAIAdapter
-from app.providers.openrouter import OpenRouterAdapter
+from app.providers.openai_compatible import (
+    DeepSeekAdapter,
+    GroqAdapter,
+    LocalModelAdapter,
+    OpenAIAdapter,
+    OpenRouterAdapter,
+)
 
 # ---------------------------------------------------------------------------
 # 1. MOCKED Provider Tests (Zero Network, Pure In-Memory / Mocked Wire)
@@ -328,4 +330,4 @@ async def test_live_provider_missing_credentials_fails_with_auth_error_not_pass(
         with pytest.raises(ProviderAuthenticationError) as exc_info:
             await adapter._resolve_api_key(req)
 
-    assert "No OpenAI API key configured" in str(exc_info.value)
+    assert "no openai api key configured" in str(exc_info.value).lower()

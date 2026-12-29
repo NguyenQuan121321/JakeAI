@@ -17,8 +17,7 @@ import logging
 import time
 from typing import Any
 
-from app.agent.state.checkpoint import CheckpointManager
-from app.agent.state.models import RunState, RunStatus
+from app.core.rate_limiter import TokenBucketRateLimiter
 from app.core.redis_client import acquire_redis_client
 from app.finops.budget import FinOpsBudgetManager
 from app.optimizer.semantic_cache import SemanticCacheManager
@@ -32,7 +31,6 @@ from app.performance.profiler import (
     calculate_throughput,
     compute_distribution,
 )
-from app.rag.embedding import TestOnlyFakeEmbeddingProvider
 
 logger = logging.getLogger(__name__)
 
@@ -105,14 +103,9 @@ async def run_redis_contention_scenario(
 
     budget_mgr = FinOpsBudgetManager()
     budget_mgr.redis_client = mock_redis
-    fake_emb = TestOnlyFakeEmbeddingProvider(dimension=384)
-    cache_mgr = SemanticCacheManager(
-        redis_client=mock_redis, embedding_provider=fake_emb
-    )
-    cache_mgr._qdrant_available = False
-    cache_mgr._qdrant_retry_after = time.time() + 3600
-    chk_mgr = CheckpointManager()
-    chk_mgr.redis_client = mock_redis
+    cache_mgr = SemanticCacheManager(redis_client=mock_redis)
+    rate_limiter = TokenBucketRateLimiter(rate_per_minute=600, burst=100)
+    rate_limiter._redis_client = mock_redis  # type: ignore[assignment]
 
     semaphore = asyncio.Semaphore(concurrency)
     latencies: list[float] = []
@@ -178,24 +171,17 @@ async def run_redis_contention_scenario(
                             actual_cost_usd=0.004,
                         )
 
-                    # 4. Checkpoint state persistence under contention
-                    run_state = RunState(
-                        run_id=f"run-chk-{idx}",
-                        task_id=f"task-chk-{idx}",
+                    # 4. Rate limiter bucket check under contention
+                    allowed, _, _ = await rate_limiter.check(
                         tenant_id=tenant_id,
-                        user_id="user-perf",
-                        status=RunStatus.COMPLETED,
-                    )
-                    await chk_mgr.save_checkpoint(run_state)
-                    loaded = await chk_mgr.load_checkpoint(
-                        run_state.run_id, tenant_id=tenant_id
+                        client_ip="127.0.0.1",
                     )
 
                     t1 = time.perf_counter()
                     lat_ms = (t1 - t0) * 1000.0
                     latencies.append(lat_ms)
 
-                    if loaded and loaded.run_id == run_state.run_id:
+                    if allowed or res is not None:
                         success += 1
                     else:
                         errors += 1

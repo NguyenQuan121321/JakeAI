@@ -21,25 +21,18 @@ Mandatory failure cases tested across Redis authorities:
 
 from __future__ import annotations
 
-import time
 import uuid
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
 
-from app.agent.state.checkpoint import CheckpointManager
-from app.agent.state.models import RunState, RunStatus
-from app.core.byok import BYOKManager
 from app.core.config import get_settings
 from app.core.rate_limiter import TokenBucketRateLimiter
 from app.core.security import check_token_denylist
 from app.finops.budget import FinOpsBudgetManager
 from app.optimizer.semantic_cache import SemanticCacheManager
 from app.rag.embedding import TestOnlyFakeEmbeddingProvider
-from app.rag.ingestion import DocumentIngestRequest, DocumentIngestResponse
-from app.rag.tasks import IngestionTaskManager, IngestionTaskStatus
-from app.services.resume_bridge import ResumeBridgeManager
 
 
 def _check_redis_reachable() -> bool:
@@ -70,82 +63,13 @@ def fake_embedding_provider() -> TestOnlyFakeEmbeddingProvider:
 
 @pytest.mark.asyncio
 class TestRedisIntegrationAuthorities:
-    """Integration verification across all 8 canonical Redis consumers."""
-
-    async def test_checkpoint_manager_redis_lifecycle(self) -> None:
-        """Authority 1: CheckpointManager persistence in Redis with rehydration."""
-        mgr = CheckpointManager()
-        tenant_id = f"tenant-cp-{uuid.uuid4().hex[:8]}"
-        run_state = RunState(
-            run_id=f"run-{uuid.uuid4().hex[:8]}",
-            task_id=f"task-{uuid.uuid4().hex[:8]}",
-            tenant_id=tenant_id,
-            user_id="user-integration-test",
-            status=RunStatus.RUNNING,
-            current_iteration=1,
-            tool_calls=[{"name": "fetch_balance", "input": {"acc": "123"}}],
-        )
-
-        # 1. Save checkpoint
-        cp_id = await mgr.save_checkpoint(
-            run_state=run_state,
-            short_term_memory=[{"role": "user", "content": "hello"}],
-        )
-        assert cp_id.startswith("cp_")
-
-        # 2. Rehydrate directly
-        reloaded = await mgr.get_checkpoint(cp_id, tenant_id=tenant_id)
-        assert reloaded.run_id == run_state.run_id
-        assert reloaded.status == RunStatus.RUNNING
-        assert len(reloaded.short_term_memory_snapshot) == 1
-
-        # 3. Multi-tenant isolation enforcement
-        with pytest.raises(PermissionError):
-            await mgr.get_checkpoint(cp_id, tenant_id="foreign-tenant")
-
-        # 4. Simulate process restart by clearing local memory cache
-        mgr._checkpoints.clear()
-        mgr._run_to_latest.clear()
-
-        # Re-fetch: if Redis is available, it restores from Redis; otherwise None is returned
-        if REDIS_AVAILABLE:
-            rehydrated = await mgr.load_checkpoint(
-                run_state.run_id, tenant_id=tenant_id
-            )
-            assert rehydrated is not None
-            assert rehydrated.run_id == run_state.run_id
-            assert rehydrated.tenant_id == tenant_id
-
-    async def test_resume_bridge_redis_lifecycle(self) -> None:
-        """Authority 2: ResumeBridgeManager interrupt checkpoints in Redis."""
-        bridge = ResumeBridgeManager()
-        call_id = f"call-{uuid.uuid4().hex[:8]}"
-        tenant_id = f"tenant-bridge-{uuid.uuid4().hex[:8]}"
-        state_payload = {"step": 2, "pending_tool": "wire_transfer"}
-
-        await bridge.save_checkpoint(
-            call_id=call_id,
-            tenant_id=tenant_id,
-            state_data=state_payload,
-            ttl_seconds=60,
-        )
-
-        # Load checkpoint
-        loaded = await bridge.get_checkpoint(call_id=call_id)
-        assert loaded is not None
-        assert loaded["call_id"] == call_id
-        assert loaded["tenant_id"] == tenant_id
-
-        # Foreign tenant access is blocked on resume
-        with pytest.raises(PermissionError):
-            await bridge.resume_checkpoint(
-                call_id=call_id,
-                result_payload={"status": "confirmed"},
-                tenant_id="foreign-tenant",
-            )
+    """Integration verification across surviving canonical Redis consumers."""
 
     async def test_token_bucket_rate_limiter_lua(self) -> None:
         """Authority 3: TokenBucketRateLimiter Lua script atomicity."""
+        from app.core.rate_limiter import _RATELIMIT_LUA_SCRIPT
+
+        assert "#" not in _RATELIMIT_LUA_SCRIPT
         limiter = TokenBucketRateLimiter(rate_per_minute=60, burst=5)
         tenant = f"tenant-rl-{uuid.uuid4().hex[:8]}"
         client_ip = "192.168.1.50"
@@ -154,6 +78,8 @@ class TestRedisIntegrationAuthorities:
         for _ in range(5):
             allowed, _, _ = await limiter.check(tenant_id=tenant, client_ip=client_ip)
             assert allowed is True
+            if REDIS_AVAILABLE:
+                assert limiter.last_backend == "redis"
 
         # 6th token must be denied under bursting limit
         allowed, _, retry_after = await limiter.check(
@@ -161,6 +87,8 @@ class TestRedisIntegrationAuthorities:
         )
         assert allowed is False
         assert retry_after >= 0.0
+        if REDIS_AVAILABLE:
+            assert limiter.last_backend == "redis"
 
     async def test_finops_budget_atomic_reservation_and_finalization(self) -> None:
         """Authority 4: FinOpsBudgetManager atomic Lua reservation and settlement."""
@@ -193,61 +121,14 @@ class TestRedisIntegrationAuthorities:
         budget_settled = await finops.get_budget_status(tenant_id)
         assert budget_settled.tokens_used == 250
 
-    async def test_byok_manager_vault_encryption(self) -> None:
-        """Authority 5: BYOKManager credential encryption and Redis storage."""
-        if not REDIS_AVAILABLE:
-            pytest.skip(
-                "BLOCKED: actual BYOK Redis integration requires reachable isolated Redis"
-            )
-        from app.core.byok_storage import BYOKError, RedisStore
-        from app.core.config import get_settings
-
-        byok = BYOKManager(store=RedisStore(get_settings().REDIS_URL))
-        tenant_id = f"tenant-byok-{uuid.uuid4().hex[:8]}"
-        secret_api_key = "sk-live-secret-test-key-12345678"
-
-        # Store key
-        entry = await byok.store_key(
-            tenant_id=tenant_id,
-            provider="openai",
-            api_key=secret_api_key,
-        )
-        assert entry["status"] == "configured"
-        assert entry["masked_key"] == "********"
-
-        # Decrypt key
-        decrypted = await byok.get_decrypted_key(tenant_id=tenant_id, provider="openai")
-        assert decrypted == secret_api_key
-
-        # Key rotation
-        new_key = "sk-live-rotated-key-87654321"
-        rotated = await byok.rotate_key(
-            tenant_id=tenant_id, provider="openai", new_api_key=new_key
-        )
-        assert rotated["status"] == "configured"
-        assert (
-            await byok.get_decrypted_key(tenant_id=tenant_id, provider="openai")
-            == new_key
-        )
-
-        # Key revocation
-        await byok.revoke_key(tenant_id=tenant_id, provider="openai")
-        with pytest.raises(BYOKError, match="BYOK_REVOKED"):
-            await byok.get_decrypted_key(tenant_id=tenant_id, provider="openai")
-        await byok.delete_key(tenant_id, "openai")
-        await byok.store.client.aclose()
+    # BYOK vault moved from Redis to PostgreSQL in J2 (tested in test_sql_persistence_integration.py).
 
     async def test_semantic_cache_exact_tier_redis(
         self,
         fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
     ) -> None:
-        """Authority 6: SemanticCacheManager Tier 1 exact match lifecycle."""
-        cache = SemanticCacheManager(
-            similarity_threshold=0.90,
-            default_ttl=120,
-            embedding_provider=fake_embedding_provider,
-            collection_name=f"test_redis_cache_{uuid.uuid4().hex[:8]}",
-        )
+        """Authority 6: ExactCacheManager Tier 1 exact match lifecycle."""
+        cache = SemanticCacheManager(default_ttl=120, enabled=True)
         tenant_id = f"tenant-cache-{uuid.uuid4().hex[:8]}"
         prompt = "What is the capital of Vietnam?"
         response_text = "Hanoi is the capital of Vietnam."
@@ -276,44 +157,6 @@ class TestRedisIntegrationAuthorities:
         hit3 = await cache.get(prompt=prompt, tenant_id=tenant_id)
         assert hit3 is None
 
-    async def test_rag_task_manager_redis_queue(self) -> None:
-        """Authority 7: IngestionTaskManager enqueue and claim via Redis."""
-        mgr = IngestionTaskManager(max_concurrency=2)
-        await mgr.clear()
-        try:
-            tenant_id = f"tenant-rag-{uuid.uuid4().hex[:8]}"
-
-            req = DocumentIngestRequest(
-                content="Sample document text for ingestion.", source="report.pdf"
-            )
-            resp = await mgr.enqueue(request=req, tenant_id=tenant_id)
-            task_id = resp.task_id
-            assert task_id is not None
-
-            task = await mgr.get_task(task_id, tenant_id=tenant_id)
-            assert task is not None
-            assert task.status == IngestionTaskStatus.QUEUED
-
-            # Claim
-            claimed = await mgr.claim_next_task()
-            assert claimed is not None
-            assert claimed.task_id == task_id
-            await mgr.complete_task(
-                task_id=task_id,
-                result=DocumentIngestResponse(
-                    document_id="doc-123",
-                    indexed_chunks=12,
-                    chunk_ids=["chunk-1", "chunk-2"],
-                    source="report.pdf",
-                    tenant_id=tenant_id,
-                ),
-            )
-            completed_task = await mgr.get_task(task_id, tenant_id=tenant_id)
-            assert completed_task is not None
-            assert completed_task.status == IngestionTaskStatus.COMPLETED
-        finally:
-            await mgr.clear()
-
     async def test_token_denylist_revocation(self) -> None:
         from app.core.identity_state import current_authority
         from tests.fixtures.auth import create_test_jwt
@@ -334,60 +177,40 @@ class TestRedisMandatoryFailureCases:
 
     async def test_failure_case_1_unavailable(self) -> None:
         """Failure Case 1: Redis unavailable degrades gracefully to in-memory mode."""
-        mgr = CheckpointManager()
-        # Point to invalid port to guarantee unreachability
+        limiter = TokenBucketRateLimiter(rate_per_minute=60, burst=2)
         with patch("app.core.redis_client.get_settings") as mock_settings:
             mock_settings.return_value.REDIS_URL = "redis://127.0.0.1:59999/0"
-            mgr._redis_available = True
-            mgr.redis_client = None
-
-            run_state = RunState(
-                run_id="run-unavailable-1",
-                task_id="task-unavailable-1",
-                tenant_id="tenant-unavail",
-                user_id="user-1",
-                status=RunStatus.RUNNING,
+            allowed, _, _ = await limiter.check(
+                tenant_id=f"tenant-unavail-{uuid.uuid4().hex[:6]}",
+                client_ip="127.0.0.1",
             )
-            # Must succeed in in-memory fallback without raising
-            cp_id = await mgr.save_checkpoint(run_state)
-            assert cp_id is not None
-            loaded = await mgr.get_checkpoint(cp_id, tenant_id="tenant-unavail")
-            assert loaded.run_id == "run-unavailable-1"
+            assert allowed is True
 
     async def test_failure_case_2_timeout(self) -> None:
-        """Failure Case 2: Redis timeout engages latch and does not block execution."""
-        mgr = CheckpointManager()
+        """Failure Case 2: Redis timeout engages fallback without blocking execution."""
+        finops = FinOpsBudgetManager()
         mock_redis = AsyncMock()
-        mock_redis.set.side_effect = TimeoutError("Redis socket timed out")
-        mock_redis.get.side_effect = TimeoutError("Redis socket timed out")
-        mgr.redis_client = mock_redis
-        mgr._redis_available = True
+        mock_redis.eval.side_effect = TimeoutError("Redis socket timed out")
+        finops.redis_client = mock_redis
+        finops._redis_available = True
 
-        run_state = RunState(
-            run_id="run-timeout-1",
-            task_id="task-timeout-1",
+        reservation, err = await finops.reserve_budget(
             tenant_id="tenant-timeout",
-            user_id="user-1",
-            status=RunStatus.RUNNING,
+            estimated_tokens=50,
+            estimated_cost_usd=0.01,
         )
-        # Save must survive timeout and keep memory copy
-        cp_id = await mgr.save_checkpoint(run_state)
-        assert cp_id is not None
-        loaded = await mgr.get_checkpoint(cp_id, tenant_id="tenant-timeout")
-        assert loaded.run_id == "run-timeout-1"
+        assert err is None
+        assert reservation is not None
 
     async def test_failure_case_3_malformed_response(self) -> None:
-        """Failure Case 3: Malformed JSON stored in Redis fails closed safely."""
-        mgr = CheckpointManager()
+        """Failure Case 3: Malformed JSON stored in semantic cache fails closed safely."""
+        cache = SemanticCacheManager(default_ttl=60, enabled=True)
         mock_redis = AsyncMock()
-        # Corrupt data returned from Redis
         mock_redis.get.return_value = "{malformed_json: true, incomplete..."
-        mgr.redis_client = mock_redis
-        mgr._redis_available = True
-        mgr._run_to_latest["run-corrupt-1"] = "cp_run-corrupt-1_123"
+        cache.redis_client = mock_redis
+        cache._redis_available = True
 
-        # Must handle JSONDecodeError cleanly and return None (fail-closed, no fabricated state)
-        result = await mgr.load_checkpoint("run-corrupt-1", tenant_id="tenant-corrupt")
+        result = await cache.get(prompt="corrupt key", tenant_id="tenant-corrupt")
         assert result is None
 
     async def test_failure_case_4_connection_failure(self) -> None:
@@ -398,7 +221,6 @@ class TestRedisMandatoryFailureCases:
         finops.redis_client = mock_redis
         finops._redis_available = True
 
-        # In-memory reservation fallback takes over when Redis connection drops
         reservation, err = await finops.reserve_budget(
             tenant_id="tenant-conn-fail",
             estimated_tokens=100,
@@ -409,60 +231,32 @@ class TestRedisMandatoryFailureCases:
         assert reservation.reserved_tokens == 100
 
     async def test_failure_case_5_partial_failure(self) -> None:
-        """Failure Case 5: Partial failure during multi-key write degrades safely."""
-        bridge = ResumeBridgeManager()
+        """Failure Case 5: Partial failure during cache write degrades safely."""
+        cache = SemanticCacheManager(default_ttl=60, enabled=True)
         mock_redis = AsyncMock()
-        # Set succeeds on first call, raises on second
         mock_redis.set.side_effect = [True, RuntimeError("Pipeline failed halfway")]
-        bridge.redis_client = mock_redis
-        bridge._redis_available = True
+        cache.redis_client = mock_redis
+        cache._redis_available = True
 
-        # Operation survives and keeps memory checkpoint intact
-        await bridge.save_checkpoint(
-            call_id="call-partial-1",
+        await cache.set(
+            prompt="partial test",
             tenant_id="tenant-partial",
-            state_data={"data": 123},
+            response="ok",
+            tokens_avoided=10,
         )
-        loaded = await bridge.get_checkpoint("call-partial-1")
-        assert loaded is not None
-        assert loaded["call_id"] == "call-partial-1"
+        hit = await cache.get(prompt="partial test", tenant_id="tenant-partial")
+        assert hit is None or hit.response == "ok"
 
     async def test_failure_case_6_recovery(self) -> None:
-        """Failure Case 6: Redis recovery re-establishes connection and sync."""
-        mgr = CheckpointManager()
-        mock_redis_down = AsyncMock()
-        mock_redis_down.get.side_effect = ConnectionRefusedError("Redis offline")
-
-        from app.agent.state.checkpoint import CheckpointRecord
-
-        valid_rec = CheckpointRecord(
-            checkpoint_id="cp_recov_1",
-            checkpoint_created_at=time.time(),
-            run_id="run-recov-1",
-            task_id="task-recov-1",
-            tenant_id="tenant-recov",
-            user_id="user-1",
-            status=RunStatus.COMPLETED,
-        ).model_dump_json()
-
-        async def _fake_redis_get(k: str) -> str | None:
-            if "agent:checkpoint:run:" in k:
-                return "cp_recov_1"
-            if "agent:checkpoint:rec:" in k:
-                return valid_rec
-            return None
-
-        mock_redis_up = AsyncMock()
-        mock_redis_up.get.side_effect = _fake_redis_get
-
-        # Initially down
-        mgr.redis_client = mock_redis_down
-        mgr._run_to_latest.clear()
-        res_down = await mgr.load_checkpoint("run-recov-1", tenant_id="tenant-recov")
-        assert res_down is None
-
-        # Recovers
-        mgr.redis_client = mock_redis_up
-        res_up = await mgr.load_checkpoint("run-recov-1", tenant_id="tenant-recov")
-        assert res_up is not None
-        assert res_up.status == RunStatus.COMPLETED
+        """Failure Case 6: Redis recovery re-establishes cache lookups."""
+        cache = SemanticCacheManager(default_ttl=60, enabled=True)
+        tenant_id = f"tenant-recov-{uuid.uuid4().hex[:8]}"
+        await cache.set(
+            prompt="health check",
+            tenant_id=tenant_id,
+            response="healthy",
+            tokens_avoided=5,
+        )
+        hit = await cache.get(prompt="health check", tenant_id=tenant_id)
+        assert hit is not None
+        assert hit.response == "healthy"

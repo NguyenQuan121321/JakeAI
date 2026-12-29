@@ -1,8 +1,5 @@
 """Unit and integration tests for AI Gateway, PayOS Billing, and Analytics Dashboard."""
 
-import hashlib
-import hmac
-
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -14,7 +11,6 @@ from app.services.ai_gateway import (
     GatewayInferenceProxy,
     QuotaManager,
 )
-from app.services.billing import PayOSBillingService
 from tests.fixtures.auth import FULL_TEST_PERMISSIONS, create_test_jwt
 
 
@@ -94,77 +90,65 @@ async def test_gateway_inference_proxy_caching(monkeypatch):
         AsyncMock(side_effect=genuine_upstream),
     )
 
-    quota_mgr = QuotaManager()
-    proxy = GatewayInferenceProxy(quota_mgr)
-    tenant_id = "tenant-proxy-caching"
-    await quota_mgr.set_quota_limit(tenant_id, 100_000)
+    monkeypatch.setenv("EXACT_CACHE_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        quota_mgr = QuotaManager()
+        proxy = GatewayInferenceProxy(quota_mgr)
+        tenant_id = "tenant-proxy-caching"
+        await quota_mgr.set_quota_limit(tenant_id, 100_000)
 
-    req = GatewayChatRequest(
-        model="gemini-1.5-flash",
-        messages=[{"role": "user", "content": "What is the capital of Vietnam?"}],
-    )
+        req = GatewayChatRequest(
+            model="gemini-1.5-flash",
+            messages=[{"role": "user", "content": "What is the capital of Vietnam?"}],
+        )
 
-    # 1. First execution - cache MISS
-    res1 = await proxy.chat_completions(tenant_id, req)
-    assert res1.cached is False
-    assert res1.usage["total_tokens"] > 0
-    assert (
-        "Hanoi" in res1.choices[0]["message"]["content"]
-        or "Vietnam" in res1.choices[0]["message"]["content"]
-    )
+        # 1. First execution - cache MISS
+        res1 = await proxy.chat_completions(tenant_id, req)
+        assert res1.cached is False
+        assert res1.usage["total_tokens"] > 0
+        assert (
+            "Hanoi" in res1.choices[0]["message"]["content"]
+            or "Vietnam" in res1.choices[0]["message"]["content"]
+        )
 
-    # 2. Second execution - cache HIT
-    res2 = await proxy.chat_completions(tenant_id, req)
-    assert res2.cached is True
-    assert res2.tokens_saved > 0
-    assert res2.usage["total_tokens"] == 0
-
-
-@pytest.mark.asyncio
-async def test_payos_signature_and_webhook():
-    """Verify PayOS HMAC-SHA256 signature verification and automatic subscription provisioning."""
-    billing_svc = PayOSBillingService()
-    settings = get_settings()
-
-    webhook_data = {
-        "amount": 2_500_000,
-        "description": "JAKEAI tenant-payos-corp enterprise plan",
-        "orderCode": 123456,
-    }
-
-    # Generate valid signature matching PayOS algorithm (alphabetical key sorting)
-    sorted_keys = sorted(webhook_data.keys())
-    sign_str = "&".join(f"{k}={webhook_data[k]}" for k in sorted_keys)
-    valid_sig = hmac.new(
-        settings.PAYOS_CHECKSUM_KEY.encode("utf-8"),
-        sign_str.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-
-    # Verify signature
-    assert billing_svc.verify_signature(webhook_data, valid_sig) is True
-    assert billing_svc.verify_signature(webhook_data, "invalidsignature") is False
-
-    # Process webhook
-    result = await billing_svc.process_payment_webhook({"data": webhook_data})
-    assert result["status"] == "success"
-    assert result["tier"] == "enterprise"
-    assert result["allocated_quota"] == 50_000_000
-
-    # Verify subscription details
-    sub = billing_svc.get_subscription("tenant-payos-corp")
-    assert sub.tier == "enterprise"
-    assert sub.is_active is True
-
-    # Verify analytics telemetry
-    metrics = await billing_svc.get_dashboard_metrics("tenant-payos-corp")
-    assert metrics.subscription_tier == "enterprise"
-    assert metrics.savings_percentage > 0
+        # 2. Second execution - cache HIT
+        res2 = await proxy.chat_completions(tenant_id, req)
+        assert res2.cached is True
+        assert res2.tokens_saved > 0
+        assert res2.usage["total_tokens"] == 0
+    finally:
+        get_settings.cache_clear()
 
 
 @pytest.mark.asyncio
-async def test_commercial_api_endpoints(auth_headers: dict[str, str]):
-    """Verify REST endpoints for Gateway proxy, quotas, billing, and analytics."""
+async def test_commercial_api_endpoints(
+    auth_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    """Verify REST endpoints for Gateway proxy, quotas, and SQL-backed analytics."""
+    from unittest.mock import AsyncMock
+
+    from app.providers.base import ProviderCacheTelemetry, UpstreamLLMResponse
+
+    async def genuine_upstream(*args, **kwargs) -> UpstreamLLMResponse:
+        return UpstreamLLMResponse(
+            text="Microservices split applications into small independent services.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            telemetry=ProviderCacheTelemetry(
+                provider="gemini",
+                model="gemini-1.5-flash",
+                input_tokens=10,
+                output_tokens=12,
+                total_tokens=22,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.services.ai_gateway.call_upstream_llm_detailed",
+        AsyncMock(side_effect=genuine_upstream),
+    )
+
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         # 1. Gateway Chat Completion
@@ -196,58 +180,10 @@ async def test_commercial_api_endpoints(auth_headers: dict[str, str]):
         assert update_res.status_code == 200
         assert update_res.json()["quota_limit"] == 5_000_000
 
-        # 4. Get Subscription
-        sub_res = await client.get("/api/v1/billing/subscription", headers=auth_headers)
-        assert sub_res.status_code == 200
-        assert sub_res.json()["tier"] in ("free", "starter", "pro", "enterprise")
-
-        # 5. Get Analytics Dashboard
+        # 4. Get Analytics Dashboard (DB-backed KPIs replacing billing service)
         dash_res = await client.get("/api/v1/analytics/dashboard", headers=auth_headers)
         assert dash_res.status_code == 200
         dash_data = dash_res.json()
         assert "tokens_processed" in dash_data
         assert "avg_ttft_ms" in dash_data
         assert "cost_savings_usd" in dash_data
-
-        # 6. Post Billing Webhook (Invalid Signature -> 400 Bad Request)
-        bad_webhook_res = await client.post(
-            "/api/v1/billing/webhook",
-            json={
-                "code": "00",
-                "desc": "success",
-                "data": {
-                    "amount": 149_000,
-                    "description": "JAKEAI tenant-comm-pro pro",
-                },
-                "signature": "invalidsignature123",
-            },
-        )
-        assert bad_webhook_res.status_code == 400
-
-        # 7. Post Billing Webhook (Valid Signature -> 200 OK)
-        settings = get_settings()
-        webhook_data = {
-            "amount": 149_000,
-            "description": "JAKEAI tenant-comm-pro pro",
-            "orderCode": 987654,
-        }
-        sorted_keys = sorted(webhook_data.keys())
-        sign_str = "&".join(f"{k}={webhook_data[k]}" for k in sorted_keys)
-        valid_sig = hmac.new(
-            settings.PAYOS_CHECKSUM_KEY.encode("utf-8"),
-            sign_str.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-
-        good_webhook_res = await client.post(
-            "/api/v1/billing/webhook",
-            json={
-                "code": "00",
-                "desc": "success",
-                "data": webhook_data,
-                "signature": valid_sig,
-            },
-        )
-        assert good_webhook_res.status_code == 503
-        after = await client.get("/api/v1/billing/subscription", headers=auth_headers)
-        assert after.json() == sub_res.json()

@@ -18,10 +18,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-COPY vendor/ ./vendor/
 
-RUN python vendor/verify_fastembed.py \
-    && pip install --prefix=/install --no-warn-script-location -r requirements.txt
+RUN pip install --prefix=/install --no-warn-script-location -r requirements.txt
 
 # ==============================================================================
 # Stage 2: Production Runtime
@@ -33,7 +31,7 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/install/bin:${PATH}" \
-    PYTHONPATH="/app:${PYTHONPATH}"
+    PYTHONPATH="/app"
 
 # Install curl for container health check; upgrade OS packages so Debian
 # point-release security fixes (base-image CVE drift) are applied at build time.
@@ -52,7 +50,8 @@ COPY --from=builder /install /usr/local
 
 # Copy application source code
 COPY --chown=appuser:appgroup app/ /app/app/
-COPY --chown=appuser:appgroup pyproject.toml /app/
+COPY --chown=appuser:appgroup alembic/ /app/alembic/
+COPY --chown=appuser:appgroup alembic.ini pyproject.toml /app/
 
 USER appuser
 

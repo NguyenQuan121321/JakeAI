@@ -20,16 +20,15 @@ import json
 import pytest
 
 from app.optimizer import (
-    CrossTierPipeline,
     OptimizationLevel,
     PromptCompiler,
     SemanticCacheManager,
     WorkloadType,
     get_code_context_compressor,
     get_context_optimizer,
-    get_retrieval_compressor,
     get_token_pruner,
 )
+from app.rag.context_selector import ContextSelector
 from app.routing.router import ModelRouter, RoutingPolicy
 
 # --------------------------------------------------------------------------
@@ -40,7 +39,7 @@ from app.routing.router import ModelRouter, RoutingPolicy
 @pytest.mark.asyncio
 async def test_layer1_exact_cache_metrics_and_accounting() -> None:
     """Verify Layer 1 Exact Match Cache hits, telemetry counters, and tokens/cost avoided."""
-    cache = SemanticCacheManager(default_ttl=300)
+    cache = SemanticCacheManager(default_ttl=300, enabled=True)
     cache.reset_metrics()
 
     prompt = "What is the capital of France?"
@@ -84,49 +83,7 @@ async def test_layer1_exact_cache_metrics_and_accounting() -> None:
     assert updated_metrics["hit_rate_pct"] == 50.0
 
 
-@pytest.mark.asyncio
-async def test_layer2_semantic_cache_model_and_tenant_isolation() -> None:
-    """Verify Layer 2 Semantic Cache enforces strict tenant AND model/provider boundaries."""
-    cache = SemanticCacheManager(similarity_threshold=0.85, default_ttl=300)
-    prompt_base = "calculate quarterly earnings and revenue growth"
-    prompt_similar = "calculate quarterly earnings and revenue growth rate"
-    tenant_a = "tenant_enterprise_a"
-    tenant_b = "tenant_enterprise_b"
-
-    # Populate cache for Tenant A with Model gpt-4o
-    await cache.set(
-        prompt=prompt_base,
-        tenant_id=tenant_a,
-        response="Quarterly earnings rose 18% to $120M.",
-        model="gpt-4o",
-        provider="openai",
-        tokens_avoided=200,
-        cost_avoided_usd=0.001,
-    )
-
-    # 1. Semantic match under Tenant A with same model -> HIT
-    match_a = await cache.get(
-        prompt_similar, tenant_id=tenant_a, model="gpt-4o", provider="openai"
-    )
-    assert match_a is not None
-    assert match_a.cache_type == "semantic"
-    assert match_a.similarity_score >= 0.85
-    assert "$120M" in match_a.response
-
-    # 2. Cross-Tenant Isolation: Same query under Tenant B -> MUST BE MISS (Invariant 4)
-    match_b = await cache.get(
-        prompt_similar, tenant_id=tenant_b, model="gpt-4o", provider="openai"
-    )
-    assert match_b is None
-
-    # 3. Cross-Model Isolation: Same query under Tenant A but with claude-3-5-sonnet -> MUST BE MISS
-    match_diff_model = await cache.get(
-        prompt_similar,
-        tenant_id=tenant_a,
-        model="claude-3-5-sonnet",
-        provider="anthropic",
-    )
-    assert match_diff_model is None
+# Layer 2 Qdrant semantic cache was removed in J2 (Tier-1 opt-in exact cache remains).
 
 
 # --------------------------------------------------------------------------
@@ -228,7 +185,7 @@ def test_layer3_markdown_code_block_preservation() -> None:
 
 def test_layer4_retrieval_compressor_pruning_and_citation_retention() -> None:
     """Verify Layer 4 prunes distractor chunks while retaining required citations and figures."""
-    compressor = get_retrieval_compressor()
+    compressor = ContextSelector()
     rag_context = (
         "=== DOCUMENT EXCERPT [SEC-Q3-P14] ===\n"
         "Cloud ARR generated $112.0 million in annual recurring revenue.\n"
@@ -485,8 +442,9 @@ def test_workload_aware_optimizer_all_workload_classes() -> None:
 
 @pytest.mark.asyncio
 async def test_cross_tier_pipeline_e2e_integration() -> None:
-    """Verify CrossTierPipeline executes Tier 5 -> 6 -> 7 with workload awareness."""
-    pipeline = CrossTierPipeline()
+    """Verify direct ContextOptimizer + PromptCompiler executes cleanly with workload awareness."""
+    optimizer = get_context_optimizer()
+    compiler = PromptCompiler()
     sys_inst = "You are a quantitative financial analyst."
     static_ctx = "POLICY: Cite source documents strictly using bracket notations."
     dynamic_ctx = (
@@ -496,25 +454,26 @@ async def test_cross_tier_pipeline_e2e_integration() -> None:
     )
     query = "What was the Cloud ARR and gross margin?"
 
-    result = await pipeline.process(
+    opt = optimizer.optimize_dynamic_context(
+        dynamic_context=dynamic_ctx,
+        user_query=query,
+        workload_type=WorkloadType.RAG,
+    )
+    compiled = compiler.compile(
         system_instruction=sys_inst,
         static_context=static_ctx,
+        dynamic_context=opt.content,
         user_query=query,
-        dynamic_context=dynamic_ctx,
-        model="gpt-4o",
-        tenant_id="tenant-acme-corp",
-        workload_type="rag",
     )
 
     # 1. Assert Zone 1 Byte-For-Byte Rule 4 Invariance
-    assert result.compiled_prompt.zone1_static_prefix == f"{sys_inst}\n\n{static_ctx}"
-    assert result.fallback_used is False
+    assert compiled.zone1_static_prefix == f"{sys_inst}\n\n{static_ctx}"
+    assert opt.fallback_used is False
 
     # 2. Assert Zone 2 Context Optimization
-    assert result.token_metrics.removed_tokens > 0
-    assert result.token_metrics.reduction_ratio > 0.0
+    assert opt.tokens_saved > 0
 
     # 3. Assert critical financial figures & citations exist in compiled prompt
-    assert "$112.0 million" in result.compiled_prompt.full_prompt
-    assert "78.5%" in result.compiled_prompt.full_prompt
-    assert "[SEC-Q3-P14]" in result.compiled_prompt.full_prompt
+    assert "$112.0 million" in compiled.full_prompt
+    assert "78.5%" in compiled.full_prompt
+    assert "[SEC-Q3-P14]" in compiled.full_prompt

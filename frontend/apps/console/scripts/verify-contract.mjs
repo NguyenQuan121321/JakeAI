@@ -56,22 +56,23 @@ const FRONTEND_JAKEAI_CONTRACT = [
   { method: "GET", path: "/api/v1/health/ready", service: "health.service.ts" },
   { method: "GET", path: "/health", service: "health.service.ts" },
 
-  // Chat Streaming & Gateway
+  // Chat Streaming, Conversations & Gateway
   { method: "POST", path: "/api/v1/chat/stream", service: "chat-stream.service.ts" },
+  { method: "GET", path: "/api/v1/conversations", service: "chat-stream.service.ts" },
+  { method: "GET", path: "/api/v1/conversations/{conversation_id}/messages", service: "chat-stream.service.ts" },
+  { method: "DELETE", path: "/api/v1/conversations/{conversation_id}", service: "chat-stream.service.ts" },
   { method: "POST", path: "/api/v1/gateway/chat/completions", service: "chat.service.ts" },
   { method: "POST", path: "/v1/chat/completions", service: "chat.service.ts" },
   { method: "GET", path: "/api/v1/gateway/models", service: "gateway.service.ts" },
   { method: "GET", path: "/api/v1/gateway/quotas", service: "gateway.service.ts" },
   { method: "POST", path: "/api/v1/gateway/quotas", service: "gateway.service.ts" },
 
-  // Agent Platform
-  { method: "GET", path: "/api/v1/agent/approvals/pending", service: "agent.service.ts" },
-  { method: "GET", path: "/api/v1/agent/metrics", service: "agent.service.ts" },
+  // Agent Platform (Canonical AI Orchestrator)
+  { method: "GET", path: "/api/v1/agent/runs", service: "agent.service.ts" },
   { method: "POST", path: "/api/v1/agent/tasks", service: "agent.service.ts" },
   { method: "GET", path: "/api/v1/agent/tasks/{task_id}", service: "agent.service.ts" },
   { method: "POST", path: "/api/v1/agent/tasks/{task_id}/runs", service: "agent.service.ts" },
   { method: "GET", path: "/api/v1/agent/tasks/{task_id}/runs/{run_id}", service: "agent.service.ts" },
-  { method: "POST", path: "/api/v1/agent/tasks/{task_id}/runs/{run_id}/approvals/{approval_id}", service: "agent.service.ts" },
   { method: "POST", path: "/api/v1/agent/tasks/{task_id}/runs/{run_id}/cancel", service: "agent.service.ts" },
   { method: "GET", path: "/api/v1/agent/tasks/{task_id}/runs/{run_id}/events", service: "agent.service.ts" },
 
@@ -95,12 +96,12 @@ const FRONTEND_JAKEAI_CONTRACT = [
   { method: "POST", path: "/api/v1/rag/query", service: "rag.service.ts" },
   { method: "POST", path: "/api/v1/rag/generate", service: "rag.service.ts" },
   { method: "POST", path: "/api/v1/rag/ingest", service: "rag.service.ts" },
-  { method: "GET", path: "/api/v1/rag/tasks/{task_id}", service: "rag.service.ts" },
+  { method: "GET", path: "/api/v1/rag/documents", service: "rag.service.ts" },
+  { method: "DELETE", path: "/api/v1/rag/documents/{doc_id}", service: "rag.service.ts" },
 
-  // Analytics & Billing
+  // Analytics
   { method: "GET", path: "/api/v1/analytics/dashboard", service: "analytics.service.ts" },
   { method: "GET", path: "/api/v1/analytics/metrics", service: "analytics.service.ts" },
-  { method: "GET", path: "/api/v1/billing/subscription", service: "analytics.service.ts" },
 ];
 
 let driftCount = 0;

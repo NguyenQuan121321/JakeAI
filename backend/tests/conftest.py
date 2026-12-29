@@ -1,10 +1,12 @@
 """Root pytest fixtures and configuration registering shared test fixtures."""
 
+import asyncio
 import base64
 import os
 import secrets
 
 import pytest
+import pytest_asyncio
 
 # Synthetic provisioning belongs in tests, never in runtime defaults or CI credentials.
 os.environ.setdefault(
@@ -19,6 +21,8 @@ os.environ.setdefault(
 )
 os.environ.setdefault("BYOK_MASTER_KEY_ID", "test-current")
 os.environ.setdefault("BYOK_STORAGE_BACKEND", "memory")
+os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+os.environ.setdefault("EMBEDDING_PROVIDER", "test_fake")
 
 from tests.fixtures.auth import create_test_jwt, generate_agent_jwt
 from tests.fixtures.client import async_client
@@ -30,14 +34,52 @@ __all__ = [
 ]
 
 
-@pytest.fixture
-def component_decision_store(monkeypatch):
-    """Opt-in only: exercise orchestration from a pre-decided component record."""
-    from app.agent.approvals.manager import ApprovalManager
-    from tests.fixtures.approvals import component_decision
+@pytest.fixture(autouse=True)
+def reset_default_rate_limiter():
+    """Reset rate-limit buckets and stale Redis handles between tests."""
+    from app.core.config import get_settings
+    from app.core.rate_limiter import default_rate_limiter
 
-    monkeypatch.setattr(ApprovalManager, "decide", component_decision)
-    monkeypatch.setattr(ApprovalManager, "decide_request", component_decision)
+    def _reset_local() -> None:
+        default_rate_limiter._memory_store.clear()
+        default_rate_limiter._redis_client = None
+        default_rate_limiter._redis_retry_after = 0.0
+
+    _reset_local()
+    default_rate_limiter.last_backend = "memory"
+    yield
+    used_redis = default_rate_limiter.last_backend == "redis"
+    _reset_local()
+    if used_redis:
+        import redis as sync_redis
+
+        client = sync_redis.Redis.from_url(
+            get_settings().REDIS_URL,
+            socket_connect_timeout=0.2,
+            socket_timeout=0.2,
+        )
+        try:
+            keys = list(client.scan_iter("ratelimit:*"))
+            if keys:
+                client.delete(*keys)
+        except (sync_redis.RedisError, OSError):
+            pass
+        finally:
+            client.close()
+    default_rate_limiter.last_backend = "memory"
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def cleanup_async_resources():
+    """Cancel background run tasks and close the DB engine before the loop closes."""
+    yield
+    from app.db import session as db_session
+    from app.orchestrator.run_manager import get_run_manager
+
+    await get_run_manager().shutdown_background_tasks()
+    loop = asyncio.get_running_loop()
+    if db_session._engine_bound_loop is loop:
+        await db_session.close_db_engine()
 
 
 @pytest.fixture(autouse=True)

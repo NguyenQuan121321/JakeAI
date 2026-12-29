@@ -144,10 +144,6 @@ def parse_bru_file(file_path: Path) -> tuple[str, str, str]:
     # Normalize path variables: {{param}} -> {param}
     template_path = re.sub(r"\{\{([a-zA-Z0-9_]+)\}\}", r"{\1}", norm_path)
 
-    # Specific known parameter normalization
-    if template_path == "/api/v1/rag/tasks/{rag_task_id}":
-        template_path = "/api/v1/rag/tasks/{task_id}"
-
     return (method, raw_url, template_path)
 
 

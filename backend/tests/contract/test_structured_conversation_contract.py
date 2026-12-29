@@ -627,77 +627,7 @@ class TestGatewayMultiTurnDispatch:
 
 
 # ==============================================================================
-# 9. Agent Backend Structured Messages Preservation Tests
-# ==============================================================================
-
-
-class TestAgentBackendStructuredMessages:
-    """Validate that JakeAIBackend constructs and passes structured ChatMessage objects."""
-
-    @pytest.mark.asyncio
-    async def test_jakeai_backend_dispatches_structured_messages(self) -> None:
-        from app.agent.backends.base import AgentMessage, BackendRequest
-        from app.agent.backends.jakeai import JakeAIBackend
-        from app.providers.base import ProviderCacheTelemetry, UpstreamLLMResponse
-
-        backend = JakeAIBackend(default_model="gemini-1.5-flash")
-        agent_messages = [
-            AgentMessage(role="system", content="Agent instructions"),
-            AgentMessage(role="user", content="Research MSFT"),
-            AgentMessage(role="assistant", content="Calling tool..."),
-            AgentMessage(
-                role="tool",
-                content="MSFT stock data",
-                name="stock_tool",
-                tool_call_id="call_msft_456",
-            ),
-        ]
-        req = BackendRequest(
-            messages=agent_messages,
-            tenant_id="tenant-agent",
-            model="gemini-1.5-flash",
-        )
-
-        captured_kwargs: dict[str, Any] = {}
-
-        async def fake_call_upstream(**kwargs: Any) -> Any:
-            nonlocal captured_kwargs
-            captured_kwargs = kwargs
-            return UpstreamLLMResponse(
-                text="MSFT analysis complete",
-                model="gemini-1.5-flash",
-                provider="gemini",
-                telemetry=ProviderCacheTelemetry(
-                    is_cache_eligible=False,
-                    cache_hit=False,
-                    cached_tokens=0,
-                    uncached_input_tokens=150,
-                    output_tokens=30,
-                    provider="gemini",
-                    model="gemini-1.5-flash",
-                ),
-            )
-
-        with patch(
-            "app.agent.backends.jakeai.call_upstream_llm_detailed",
-            side_effect=fake_call_upstream,
-        ):
-            resp = await backend.generate(req)
-
-        assert resp.content == "MSFT analysis complete"
-        assert "messages" in captured_kwargs
-        sent_messages: list[ChatMessage] = captured_kwargs["messages"]
-        assert len(sent_messages) == 4
-        assert sent_messages[0].role == "system"
-        assert sent_messages[1].role == "user"
-        assert sent_messages[2].role == "assistant"
-        assert sent_messages[3].role == "tool"
-        assert sent_messages[3].name == "stock_tool"
-        assert sent_messages[3].tool_call_id == "call_msft_456"
-
-
-# ==============================================================================
-# 10. Direct Formatter Helper Tests
+# 9. Direct Formatter Helper Tests
 # ==============================================================================
 
 

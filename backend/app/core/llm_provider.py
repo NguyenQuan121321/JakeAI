@@ -136,11 +136,7 @@ async def call_upstream_llm_detailed(
         api_key=explicit_key,
         response_format=response_format,
         correlation_id=correlation_id,
-        extra_params={
-            "prompt_cache_enabled": getattr(
-                settings, "PROVIDER_PROMPT_CACHE_ENABLED", True
-            )
-        },
+        prompt_cache_enabled=getattr(settings, "PROVIDER_PROMPT_CACHE_ENABLED", True),
     )
 
     failover_mgr = get_failover_manager()
@@ -187,6 +183,8 @@ async def call_upstream_llm_detailed(
                 model=resp.model,
                 provider=resp.provider,
                 telemetry=resp.telemetry,
+                tool_calls=resp.tool_calls,
+                finish_reason=resp.finish_reason,
             )
     except Exception as exc:
         metrics.record_provider_request(
@@ -227,22 +225,26 @@ async def call_upstream_llm(
     return res.text if res is not None else None
 
 
-async def call_upstream_llm_stream(
+async def call_upstream_llm_stream_chunks(
     prompt: str = "",
     tenant_id: str = "default",
     model: str = "gemini-1.5-flash",
     system_instruction: str | None = None,
     temperature: float = 0.7,
     max_tokens: int = 1024,
+    compiled_prompt: CompiledPrompt | None = None,
+    tools: list[dict[str, Any]] | None = None,
     messages: list[ChatMessage] | None = None,
+    response_format: dict[str, Any] | str | None = None,
+    correlation_id: str | None = None,
 ) -> Any:
-    """Stream token deltas from upstream provider adapters."""
+    """Stream full StreamChunk objects (including final usage telemetry) with pre-first-token failover."""
     settings = get_settings()
     byok_mgr = get_byok_manager()
 
     default_system = (
         system_instruction
-        or "You are JakeAI, an enterprise financial and operational AI companion."
+        or "You are JakeAI, an enterprise AI orchestration assistant."
     )
 
     classifier = get_workload_classifier()
@@ -251,8 +253,8 @@ async def call_upstream_llm_stream(
         messages=[m.model_dump() if hasattr(m, "model_dump") else m for m in messages]
         if messages
         else None,
-        tools=None,
-        response_format=None,
+        tools=tools,
+        response_format=response_format,
     )
 
     router = get_model_router()
@@ -265,6 +267,7 @@ async def call_upstream_llm_stream(
         quality_requirement=classification.quality_requirement,
         allow_fallback=True,
         cost_aware_routing=getattr(settings, "COST_AWARE_ROUTING_ENABLED", False),
+        correlation_id=correlation_id,
     )
     decision = router.route(routing_policy)
 
@@ -292,8 +295,13 @@ async def call_upstream_llm_stream(
         system_instruction=default_system,
         temperature=temperature,
         max_tokens=max_tokens,
+        compiled_prompt=compiled_prompt,
+        tools=tools,
+        response_format=response_format,
         tenant_id=tenant_id,
         api_key=explicit_key,
+        correlation_id=correlation_id,
+        prompt_cache_enabled=getattr(settings, "PROVIDER_PROMPT_CACHE_ENABLED", True),
     )
 
     failover_mgr = get_failover_manager()
@@ -321,11 +329,32 @@ async def call_upstream_llm_stream(
                     client=client,
                 )
             async for chunk in stream_iter:
-                if chunk and chunk.delta_text:
-                    yield chunk.delta_text
+                if chunk is not None:
+                    yield chunk
     except Exception as exc:
-        # Failure classification (R-LOGIC-04): a provider or stream failure
-        # must propagate to the caller so a mid-stream consumer can signal an
-        # error terminal state instead of silently truncating the stream.
-        logger.debug("call_upstream_llm_stream error: %s", exc)
+        logger.debug("call_upstream_llm_stream_chunks error: %s", exc)
         raise
+
+
+async def call_upstream_llm_stream(
+    prompt: str = "",
+    tenant_id: str = "default",
+    model: str = "gemini-1.5-flash",
+    system_instruction: str | None = None,
+    temperature: float = 0.7,
+    max_tokens: int = 1024,
+    messages: list[ChatMessage] | None = None,
+) -> Any:
+    """Stream text token deltas from upstream provider adapters."""
+    async for chunk in call_upstream_llm_stream_chunks(
+        prompt=prompt,
+        tenant_id=tenant_id,
+        model=model,
+        system_instruction=system_instruction,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        messages=messages,
+    ):
+        delta = getattr(chunk, "delta_text", "")
+        if delta:
+            yield delta

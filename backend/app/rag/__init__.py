@@ -1,6 +1,5 @@
 """RAG (Retrieval-Augmented Generation) package initialization."""
 
-from app.rag.bm25 import BM25Retriever
 from app.rag.citations import CitationGenerator
 from app.rag.context_envelope import (
     ContextEnvelope,
@@ -11,7 +10,9 @@ from app.rag.context_selector import ContextSelector, get_context_selector
 from app.rag.embedding import (
     DimensionMismatchError,
     EmbeddingProvider,
-    FastEmbedEmbeddingProvider,
+    EmbeddingServiceError,
+    GeminiEmbeddingProvider,
+    OpenAIEmbeddingProvider,
     TestOnlyFakeEmbeddingProvider,
     get_embedding_provider,
     set_embedding_provider,
@@ -40,6 +41,8 @@ from app.rag.models import (
 )
 from app.rag.normalizer import normalize_text
 from app.rag.parsers import (
+    ALLOWED_UPLOAD_EXTENSIONS,
+    MAX_UPLOAD_BYTES,
     BaseDocumentParser,
     MarkdownParser,
     ParsedDocument,
@@ -47,23 +50,29 @@ from app.rag.parsers import (
     PlainTextParser,
     UnsupportedDocumentTypeError,
     get_parser,
+    sanitize_filename,
 )
 from app.rag.pipeline import (
     RAGPipeline,
     default_rag_pipeline,
     get_rag_pipeline,
 )
-from app.rag.reranker import CrossEncoderReranker
 from app.rag.retriever import (
-    HybridRetriever,
-    default_hybrid_retriever,
-    get_hybrid_retriever,
+    DenseRetriever,
+    default_dense_retriever,
+    get_dense_retriever,
 )
-from app.rag.vector_store import QdrantVectorStore, derive_point_id
+from app.rag.vector_store import (
+    QdrantVectorStore,
+    VectorStoreUnavailableError,
+    build_collection_name,
+    derive_point_id,
+)
 
 __all__ = [
+    "ALLOWED_UPLOAD_EXTENSIONS",
+    "MAX_UPLOAD_BYTES",
     "AbstentionReason",
-    "BM25Retriever",
     "BaseDocumentParser",
     "Citation",
     "CitationGenerator",
@@ -72,19 +81,20 @@ __all__ = [
     "ContextEnvelopeBuilder",
     "ContextSelectionResult",
     "ContextSelector",
-    "CrossEncoderReranker",
+    "DenseRetriever",
     "DimensionMismatchError",
     "DocumentChunk",
     "DocumentIngestRequest",
     "DocumentIngestResponse",
     "DocumentIngestionPipeline",
     "EmbeddingProvider",
-    "FastEmbedEmbeddingProvider",
+    "EmbeddingServiceError",
+    "GeminiEmbeddingProvider",
     "GroundingClaim",
     "GroundingVerificationResult",
     "GroundingVerifier",
-    "HybridRetriever",
     "MarkdownParser",
+    "OpenAIEmbeddingProvider",
     "PDFParser",
     "ParsedDocument",
     "PlainTextParser",
@@ -95,17 +105,20 @@ __all__ = [
     "RetrievalResult",
     "TestOnlyFakeEmbeddingProvider",
     "UnsupportedDocumentTypeError",
-    "default_hybrid_retriever",
+    "VectorStoreUnavailableError",
+    "build_collection_name",
+    "default_dense_retriever",
     "default_ingestion_pipeline",
     "default_rag_pipeline",
     "derive_point_id",
     "get_context_envelope_builder",
     "get_context_selector",
+    "get_dense_retriever",
     "get_embedding_provider",
     "get_grounding_verifier",
-    "get_hybrid_retriever",
     "get_parser",
     "get_rag_pipeline",
     "normalize_text",
+    "sanitize_filename",
     "set_embedding_provider",
 ]

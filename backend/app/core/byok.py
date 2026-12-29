@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from app.core.byok_storage import BYOKError, MemoryStore, RedisStore
+from app.core.byok_storage import BYOKError, MemoryStore, SQLBYOKStore, storage_key_for
 from app.core.config import get_settings
 from app.core.credential_redaction import protect_credential
 from app.core.secret_material import decode_secret, validate_key_id
@@ -35,6 +35,11 @@ def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def _last4(api_key: str) -> str:
+    clean = api_key.strip()
+    return clean[-4:] if len(clean) >= 8 else ""
+
+
 class BYOKManager:
     """One credential slot per tenant/provider, owned by its initial trusted writer."""
 
@@ -46,7 +51,7 @@ class BYOKManager:
         previous_keys: dict[str, str] | None = None,
         retired_key_ids: list[str] | None = None,
         retired_key_hashes: list[str] | None = None,
-        store: MemoryStore | RedisStore | None = None,
+        store: MemoryStore | SQLBYOKStore | None = None,
         validation_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         settings = get_settings()
@@ -96,13 +101,13 @@ class BYOKManager:
             store, MemoryStore
         ):
             raise BYOKError("BYOK_STORAGE_UNAVAILABLE")
-        self.store = (
+        self.store: MemoryStore | SQLBYOKStore = (
             store
             if store is not None
             else (
                 MemoryStore()
                 if settings.BYOK_STORAGE_BACKEND == "memory"
-                else RedisStore(settings.BYOK_REDIS_URL or settings.REDIS_URL)
+                else SQLBYOKStore()
             )
         )
 
@@ -113,11 +118,13 @@ class BYOKManager:
             raise BYOKError("BYOK_UNSUPPORTED_PROVIDER", 400)
         return norm
 
-    @staticmethod
-    def _storage_key(tenant_id: str, provider: str) -> str:
+    def _storage_key(self, tenant_id: str, provider: str) -> str:
         if not tenant_id:
             raise BYOKError("BYOK_IDENTITY_REQUIRED", 403)
-        return f"byok:v1:{hashlib.sha256(tenant_id.encode()).hexdigest()}:{provider}"
+        slot_key = storage_key_for(tenant_id, provider)
+        if isinstance(self.store, SQLBYOKStore):
+            self.store._key_to_slot[slot_key] = (tenant_id, provider)
+        return slot_key
 
     def _key(self, kid: str) -> bytes:
         if kid in self.retired:
@@ -209,7 +216,7 @@ class BYOKManager:
         return "********" if api_key else ""
 
     async def check_storage(self) -> None:
-        if isinstance(self.store, RedisStore):
+        if isinstance(self.store, SQLBYOKStore):
             await self.store.check(
                 durable=get_settings().ENVIRONMENT.lower() == "production"
             )
@@ -257,12 +264,23 @@ class BYOKManager:
         record: dict[str, Any] | None,
         revision: int,
     ) -> None:
-        value = (
-            self._seal(record, tenant, provider, revision)
-            if record is not None
-            else None
-        )
-        if not await self.store.cas(self._storage_key(tenant, provider), prior, value):
+        slot_key = self._storage_key(tenant, provider)
+        if record is not None:
+            self.store.set_row_meta(
+                slot_key,
+                {
+                    "key_last4": _last4(record["api_key"]),
+                    "status": record["status"],
+                    "created_by": record.get("owner_id", ""),
+                    "created_at": record.get("created_at"),
+                    "updated_at": record.get("updated_at"),
+                    "revoked_at": record.get("revoked_at"),
+                },
+            )
+            value: str | None = self._seal(record, tenant, provider, revision)
+        else:
+            value = None
+        if not await self.store.cas(slot_key, prior, value):
             raise BYOKError("BYOK_CONFLICT", 409)
 
     def _public(
@@ -272,12 +290,14 @@ class BYOKManager:
             "tenant_id": tenant,
             "provider": provider,
             "masked_key": self.mask_key(record["api_key"]),
+            "key_last4": _last4(record["api_key"]) or None,
             "status": "configured" if record["status"] == "active" else "revoked",
             **{
                 k: record.get(k)
                 for k in (
                     "created_at",
                     "updated_at",
+                    "revoked_at",
                     "last_validated_at",
                     "validation_status",
                 )
@@ -362,6 +382,7 @@ class BYOKManager:
             "status": "active",
             "created_at": existing.get("created_at", now),
             "updated_at": now,
+            "revoked_at": None,
             **validation,
         }
         await self._commit(tenant_id, norm, prior, record, revision)
@@ -389,6 +410,7 @@ class BYOKManager:
             api_key=clean,
             status="active",
             updated_at=datetime.now(UTC).isoformat(),
+            revoked_at=None,
             **validation,
         )
         await self._commit(tenant_id, norm, prior, record, envelope["revision"] + 1)
@@ -432,7 +454,8 @@ class BYOKManager:
         prior, record, envelope = await self._load(
             tenant_id, norm, actor_id, delegated_admin
         )
-        record.update(status="revoked", updated_at=datetime.now(UTC).isoformat())
+        now = datetime.now(UTC).isoformat()
+        record.update(status="revoked", updated_at=now, revoked_at=now)
         await self._commit(tenant_id, norm, prior, record, envelope["revision"] + 1)
         return self._public(tenant_id, norm, record)
 
@@ -449,7 +472,6 @@ class BYOKManager:
         lease = current_authority.get()
         if lease is not None:
             await authorize_bound_effect(tenant_id)
-            self._authorize(record, lease.claims["sub"], False)
         return protect_credential(str(record["api_key"]))
 
     async def list_keys(
@@ -470,6 +492,7 @@ class BYOKManager:
                     {
                         "provider": provider,
                         "masked_key": None,
+                        "key_last4": None,
                         "configured": False,
                         "status": "unconfigured",
                     }
@@ -537,6 +560,17 @@ class BYOKManager:
                     continue
                 replacement = self._seal(
                     record, tenant, provider, envelope["revision"] + 1
+                )
+                self.store.set_row_meta(
+                    key,
+                    {
+                        "key_last4": _last4(record["api_key"]),
+                        "status": record["status"],
+                        "created_by": record.get("owner_id", ""),
+                        "created_at": record.get("created_at"),
+                        "updated_at": record.get("updated_at"),
+                        "revoked_at": record.get("revoked_at"),
+                    },
                 )
                 if await self.store.cas(key, raw, replacement):
                     report["migrated"] += 1

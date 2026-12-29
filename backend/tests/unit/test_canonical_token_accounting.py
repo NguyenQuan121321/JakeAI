@@ -439,9 +439,19 @@ async def test_gateway_chat_completions_stream_accounting() -> None:
         stream=True,
     )
 
+    from app.providers.base import StreamChunk
+
+    async def fake_stream(*_args, **_kwargs):
+        yield StreamChunk(
+            delta_text="Streamed chunk financial summary result.",
+            model="gemini-1.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+        )
+
     with patch(
-        "app.core.llm_provider.call_upstream_llm",
-        AsyncMock(return_value="Streamed chunk financial summary result."),
+        "app.services.ai_gateway.call_upstream_llm_stream_chunks",
+        side_effect=fake_stream,
     ):
         chunks: list[str] = []
         async for chunk in proxy.chat_completions_stream(tenant_id, req):

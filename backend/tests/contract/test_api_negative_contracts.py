@@ -85,22 +85,7 @@ async def test_negative_400_bad_request_unsupported_byok_provider(
     assert response.json()["detail"] == "BYOK_UNSUPPORTED_PROVIDER"
 
 
-@pytest.mark.asyncio
-async def test_negative_400_bad_request_billing_webhook_invalid_hmac(
-    async_client: AsyncClient,
-) -> None:
-    """POST /api/v1/billing/webhook rejects invalid HMAC-SHA256 signature with 400."""
-    response = await async_client.post(
-        "/api/v1/billing/webhook",
-        json={
-            "code": "00",
-            "desc": "success",
-            "data": {"orderCode": 12345, "amount": 50000},
-            "signature": "invalid_hmac_hex_digest_value",
-        },
-    )
-    assert response.status_code == 400
-    assert "Invalid HMAC signature" in response.json()["detail"]
+# Removed obsolete billing webhook test (out-of-scope in J2).
 
 
 @pytest.mark.asyncio
@@ -244,101 +229,44 @@ async def test_negative_401_unauthorized_provider_auth_error_mapping(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "path",
-    ["/api/v1/coding/resume", "/internal/v1/coding/resume"],
-)
-async def test_negative_403_forbidden_missing_internal_perimeter_secret(
-    async_client: AsyncClient, path: str
-) -> None:
-    """Internal resume endpoints reject requests without valid X-JakeAI-Internal-Secret with 403."""
-    response = await async_client.post(
-        path,
-        json={
-            "call_id": "call-123",
-            "result": {"status": "ok"},
-            "tenant_id": "tenant-neg-01",
-        },
-    )
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Access credential required"
-
-
-@pytest.mark.asyncio
-async def test_negative_403_forbidden_invalid_internal_perimeter_secret(
-    async_client: AsyncClient,
-) -> None:
-    """Internal resume rejects requests with invalid perimeter secret header with 403."""
-    response = await async_client.post(
-        "/internal/v1/coding/resume",
-        headers={"X-JakeAI-Internal-Secret": "invalid-spoofed-secret-key"},
-        json={
-            "call_id": "call-123",
-            "result": {"status": "ok"},
-            "tenant_id": "tenant-neg-01",
-        },
-    )
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Access credential required"
-
-
-@pytest.mark.asyncio
-async def test_negative_403_forbidden_cross_tenant_tool_resumption(
-    async_client: AsyncClient,
-) -> None:
-    """Tool resumption rejects cross-tenant execution attempts with 403 Forbidden."""
-    from app.services.resume_bridge import get_resume_bridge
-
-    bridge = get_resume_bridge()
-    settings = get_settings()
-    call_id = f"call_test_{uuid.uuid4().hex[:8]}"
-
-    # Save checkpoint belonging to tenant-alpha
-    await bridge.save_checkpoint(
-        call_id=call_id,
-        tenant_id="tenant-alpha",
-        state_data={"tool": "calculator"},
-    )
-
-    # Tenant-beta attempts to resume tenant-alpha checkpoint
-    headers = {
-        "x-forwarded-by": "finnapigo",
-        "x-internal-secret": settings.INTERNAL_GATEWAY_SECRET,
-    }
-    response = await async_client.post(
-        "/internal/v1/coding/resume",
-        headers=headers,
-        json={
-            "call_id": call_id,
-            "result": {"answer": "unauthorized"},
-            "tenant_id": "tenant-beta",
-        },
-    )
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Access credential required"
-
-
-@pytest.mark.asyncio
 async def test_negative_403_forbidden_cross_tenant_agent_task_access(
     async_client: AsyncClient,
 ) -> None:
-    """Cross-tenant agent task query returns 403 Forbidden."""
-    from app.agent.runtime.manager import get_agent_manager
-
-    manager = get_agent_manager()
-    task_a = manager.create_task(
-        goal="Tenant A private task",
-        tenant_id="tenant-alpha-only",
-        user_id="user-a",
+    """Cross-tenant agent task query returns 404 (no resource enumeration leak)."""
+    headers_a = auth_headers(tenant_id="tenant-alpha-only", sub="user-a")
+    r_create = await async_client.post(
+        "/api/v1/agent/tasks",
+        headers=headers_a,
+        json={"goal": "Tenant A private task"},
     )
+    assert r_create.status_code == 201
+    task_id = r_create.json()["task_id"]
 
-    # Tenant B tries to query Tenant A's task
     headers_b = auth_headers(tenant_id="tenant-beta-intruder", sub="user-b")
     response = await async_client.get(
-        f"/api/v1/agent/tasks/{task_a.task_id}", headers=headers_b
+        f"/api/v1/agent/tasks/{task_id}", headers=headers_b
     )
     assert response.status_code == 404
     assert response.json()["detail"] == "Not found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/coding/resume",
+        "/internal/v1/coding/resume",
+        "/api/v1/coding/tool-result",
+        "/internal/v1/coding/tool-result",
+    ],
+)
+async def test_negative_404_removed_coding_routes(
+    async_client: AsyncClient, path: str
+) -> None:
+    """Removed coding/resume routes return 404 even when authenticated."""
+    headers = auth_headers()
+    response = await async_client.post(path, headers=headers, json={})
+    assert response.status_code == 404
 
 
 # ==============================================================================
@@ -373,16 +301,21 @@ async def test_negative_404_not_found_nonexistent_agent_run(
 
 
 @pytest.mark.asyncio
-async def test_negative_404_not_found_nonexistent_rag_task(
+async def test_negative_404_not_found_nonexistent_rag_document(
     async_client: AsyncClient,
 ) -> None:
-    """GET /api/v1/rag/tasks/{task_id} returns 404 for unknown ingestion task."""
+    """DELETE /api/v1/rag/documents/{doc_id} returns 404 for unknown document and removed /rag/tasks returns 404."""
     headers = auth_headers()
-    response = await async_client.get(
-        "/api/v1/rag/tasks/task_rag_nonexistent_9999", headers=headers
+    response = await async_client.delete(
+        f"/api/v1/rag/documents/{uuid.uuid4()}", headers=headers
     )
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
+
+    removed = await async_client.get(
+        "/api/v1/rag/tasks/task_rag_nonexistent_9999", headers=headers
+    )
+    assert removed.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -397,98 +330,28 @@ async def test_negative_404_not_found_nonexistent_byok_provider_key(
 
 
 # ==============================================================================
-# 5. HTTP 409 Conflict Contracts
+# 5. HTTP 404 Removed Approval/Coding Routes & 409 Conflict Notes
 # ==============================================================================
 
 
 @pytest.mark.asyncio
-async def test_negative_409_conflict_duplicate_tool_result_submission(
+async def test_negative_404_removed_approval_and_agent_metrics_routes(
     async_client: AsyncClient,
 ) -> None:
-    """Submitting result for an already completed tool call returns 409 Conflict."""
-    from app.services.resume_bridge import get_resume_bridge
-
-    bridge = get_resume_bridge()
-    settings = get_settings()
-    call_id = f"call_dup_{uuid.uuid4().hex[:8]}"
-    tenant_id = "tenant-dup-01"
-
-    # Save and complete tool call
-    await bridge.save_checkpoint(
-        call_id=call_id,
-        tenant_id=tenant_id,
-        state_data={"tool": "financial_calculator"},
+    """Removed approval and agent metrics routes return 404."""
+    headers = auth_headers(tenant_id=f"tenant-appr-{uuid.uuid4().hex[:6]}")
+    r_pending = await async_client.get(
+        "/api/v1/agent/approvals/pending", headers=headers
     )
-    headers = {
-        "x-forwarded-by": "finnapigo",
-        "x-internal-secret": settings.INTERNAL_GATEWAY_SECRET,
-    }
-    headers.update(auth_headers(tenant_id=tenant_id))
-    before = await bridge.get_checkpoint(call_id)
-    r_first = await async_client.post(
-        "/internal/v1/coding/resume",
+    assert r_pending.status_code == 404
+    r_decide = await async_client.post(
+        f"/api/v1/agent/tasks/{uuid.uuid4()}/runs/{uuid.uuid4()}/approvals/appr-1",
         headers=headers,
-        json={"call_id": call_id, "result": {"value": 2}, "tenant_id": tenant_id},
+        json={"approved": True},
     )
-    assert r_first.status_code == 503
-
-    # Second submission on completed call must return 409 Conflict
-    r_second = await async_client.post(
-        "/internal/v1/coding/resume",
-        headers=headers,
-        json={"call_id": call_id, "result": {"value": 2}, "tenant_id": tenant_id},
-    )
-    assert r_second.status_code == 503
-    assert await bridge.get_checkpoint(call_id) == before
-
-
-@pytest.mark.asyncio
-async def test_negative_409_conflict_agent_approval_already_resolved(
-    async_client: AsyncClient,
-) -> None:
-    """Submitting decision on an already resolved approval returns 409 Conflict."""
-    from app.agent.runtime.manager import get_agent_manager
-    from tests.fixtures.auth import subject_id
-
-    manager = get_agent_manager()
-    tenant_id = f"tenant-appr-{uuid.uuid4().hex[:6]}"
-    task = manager.create_task(
-        goal="Approval gate test task",
-        tenant_id=tenant_id,
-        user_id=subject_id("test-neg-user"),
-    )
-    run = manager.create_run(
-        task.task_id, tenant_id=tenant_id, user_id=subject_id("test-neg-user")
-    )
-
-    # Request approval
-    appr = manager.approval_manager.create_request(
-        task_id=task.task_id,
-        run_id=run.run_id,
-        tenant_id=tenant_id,
-        tool_name="dangerous_command",
-        tool_args={"cmd": "rm -rf /tmp"},
-        reason="Dangerous operation",
-    )
-
-    # First decision: Approved -> 200 OK
-    headers = auth_headers(tenant_id=tenant_id)
-    r1 = await async_client.post(
-        f"/api/v1/agent/tasks/{task.task_id}/runs/{run.run_id}/approvals/{appr.approval_id}",
-        headers=headers,
-        json={"approved": True, "reason": "Approved by operator"},
-    )
-    assert r1.status_code == 503
-
-    # Second decision: Duplicate decision on resolved approval -> 409 Conflict
-    r2 = await async_client.post(
-        f"/api/v1/agent/tasks/{task.task_id}/runs/{run.run_id}/approvals/{appr.approval_id}",
-        headers=headers,
-        json={"approved": False, "reason": "Second duplicate attempt"},
-    )
-    assert r2.status_code == 503
-    assert appr.status.value == "pending"
-    assert appr.decided_by is None
+    assert r_decide.status_code == 404
+    r_metrics = await async_client.get("/api/v1/agent/metrics", headers=headers)
+    assert r_metrics.status_code == 404
 
 
 # ==============================================================================
@@ -629,10 +492,10 @@ async def test_negative_429_too_many_requests_provider_rate_limit_with_retry_aft
 async def test_negative_500_internal_server_error_preserves_correlation_id(
     monkeypatch,
 ) -> None:
-    from app.services.billing import get_billing_service
+    from app.services.analytics import get_analytics_service
 
     monkeypatch.setattr(
-        get_billing_service(),
+        get_analytics_service(),
         "get_dashboard_metrics",
         AsyncMock(
             side_effect=RuntimeError("synthetic-credential-canary-must-not-escape")

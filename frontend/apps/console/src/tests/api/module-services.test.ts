@@ -31,13 +31,9 @@ describe("Typed Module Services Contract Verification", () => {
     expect(root.status).toBe("healthy");
   });
 
-  it("agentService manages tasks, runs, approvals, and metrics", async () => {
-    const metrics = await agentService.getMetrics();
-    expect(metrics.runs_completed).toBe(12);
-
-    const approvals = await agentService.listPendingApprovals();
-    expect(approvals).toHaveLength(1);
-    expect(approvals[0].approval_id).toBe("appr-01");
+  it("agentService manages tasks and durable runs", async () => {
+    const runs = await agentService.listRuns();
+    expect(runs.items).toBeDefined();
 
     const task = await agentService.createTask({
       goal: "Execute system audit",
@@ -55,12 +51,6 @@ describe("Typed Module Services Contract Verification", () => {
     const fetchedRun = await agentService.getRun("task-123", "run-456");
     expect(fetchedRun.run_id).toBe("run-456");
     expect(fetchedRun.status).toBe("completed");
-
-    const decision = await agentService.decideApproval("task-123", "run-456", "appr-01", {
-      approved: true,
-      reason: "Operator sign-off granted",
-    });
-    expect(decision.status).toBe("approved");
 
     const cancelled = await agentService.cancelRun("task-123", "run-456");
     expect(cancelled.status).toBe("cancelled");
@@ -160,9 +150,6 @@ describe("Typed Module Services Contract Verification", () => {
 
     const metrics = await analyticsService.getMetrics();
     expect(metrics.uptime_seconds).toBe(86400);
-
-    const sub = await analyticsService.getSubscription();
-    expect(sub.plan_name).toBe("Enterprise Dedicated");
   });
 
   it("providersService aggregates model discovery and BYOK state", async () => {

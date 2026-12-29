@@ -4,12 +4,6 @@ uvicorn[standard]==0.52.4
 pydantic==2.13.5
 pydantic-settings==2.15.0
 
-# Multi-Agent & Orchestration
-langgraph==1.2.11
-langchain==1.4.0
-langchain-core==1.6.2
-langchain-text-splitters==1.1.2
-
 # Security & Authentication
 pyjwt[crypto]==2.15.0
 cryptography==50.0.1
@@ -17,11 +11,15 @@ cryptography==50.0.1
 # State, Caching & Vector Store
 redis[hiredis]==8.1.0
 qdrant-client==1.19.0
-# Versioned metadata-only compatibility release; provenance/advisory gate is mandatory.
---find-links ./vendor
-fastembed==0.8.0+jakeai.1
-Pillow==13.0.0
-pypdf==6.21.2
+
+# Persistence & Migrations
+sqlalchemy[asyncio]==2.1.10
+asyncpg==0.32.0
+alembic==1.20.1
+
+# Versioned dependencies for document parsing & multipart upload
+pypdf==7.4.2
+python-multipart==0.0.37
 
 # HTTP Client
 httpx==0.28.1
@@ -30,6 +28,7 @@ httpx==0.28.1
 tiktoken==0.14.0
 
 # Development & Testing
+aiosqlite==0.22.1
 pytest==9.1.1
 pytest-asyncio==1.4.0
 pytest-cov==7.1.0

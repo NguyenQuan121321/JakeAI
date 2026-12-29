@@ -18,8 +18,6 @@ from unittest.mock import patch
 
 import pytest
 
-from app.agent.domain.contracts import ExecutionContext
-from app.agent.telemetry import AgentTelemetry
 from app.core.context import (
     TenantContext,
     get_current_tenant_context,
@@ -35,9 +33,6 @@ from app.telemetry.events import TelemetryEvent, log_telemetry_event
 from app.telemetry.metrics import (
     MetricsCollector,
     normalize_metric_path,
-)
-from app.telemetry.metrics import (
-    metrics as global_metrics,
 )
 from app.telemetry.tracing import (
     async_trace_span,
@@ -141,10 +136,11 @@ class TestTelemetryAndContextIntegration:
             assert active_tenant is not None
             assert active_tenant.correlation_id == incoming_correlation_id
 
-            # 3. Agent Runtime Layer: Propagates into ExecutionContext
-            exec_ctx = ExecutionContext(
-                tenant_id=active_tenant.tenant_id,
-                user_id=active_tenant.user_id,
+            # 3. Orchestrator Layer: Propagates into ToolExecutionContext
+            from app.orchestrator.models import ToolExecutionContext
+
+            exec_ctx = ToolExecutionContext(
+                tenant_context=active_tenant,
                 correlation_id=active_tenant.correlation_id,
             )
             assert exec_ctx.correlation_id == incoming_correlation_id
@@ -153,7 +149,7 @@ class TestTelemetryAndContextIntegration:
             provider_req = ProviderRequest(
                 model="gpt-4o-mini",
                 prompt="Summarize portfolio performance",
-                tenant_id=exec_ctx.tenant_id,
+                tenant_id=exec_ctx.tenant_context.tenant_id,
                 correlation_id=exec_ctx.correlation_id,
             )
             assert provider_req.correlation_id == incoming_correlation_id
@@ -358,33 +354,6 @@ class TestTelemetryAndContextIntegration:
         snapshot = collector.get_snapshot()
         # They collapse under single normalized key
         assert snapshot.http_requests_total["GET /api/v1/tasks/:id -> 200"] == 2
-
-    async def test_agent_telemetry_subsystem_bridge(self) -> None:
-        """Integration 7: AgentTelemetry delegates to central MetricsCollector without competing store."""
-        agent_tel = AgentTelemetry()
-        tenant = f"ten-bridge-{uuid.uuid4().hex[:6]}"
-
-        agent_tel.record_task_created(tenant_id=tenant)
-        agent_tel.record_run_started(tenant_id=tenant, backend_type="jakeai")
-        agent_tel.record_run_completed(
-            tenant_id=tenant,
-            duration_ms=250.0,
-            tokens=1200,
-            cost_usd=0.003,
-        )
-
-        # 1. Verify subsystem local snapshot
-        snap = agent_tel.get_snapshot()
-        assert snap.tasks_created >= 1
-        assert snap.runs_started >= 1
-        assert snap.runs_completed >= 1
-        assert snap.tokens_consumed >= 1200
-
-        # 2. Verify forward delegation to central platform MetricsCollector
-        global_snap = global_metrics.get_snapshot()
-        assert global_snap.agent_tasks_total.get(f"created:{tenant}", 0) >= 1
-        assert global_snap.agent_runs_total.get(f"started:{tenant}", 0) >= 1
-        assert global_snap.agent_runs_total.get(f"completed:{tenant}", 0) >= 1
 
 
 # ==============================================================================
