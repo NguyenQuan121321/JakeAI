@@ -81,8 +81,8 @@ def auth_headers(
 
 
 @pytest.mark.asyncio
-async def test_all_44_endpoints_accounted_in_openapi() -> None:
-    """Verify runtime OpenAPI specification registers exactly 44 endpoints matching contract."""
+async def test_all_45_endpoints_accounted_in_openapi() -> None:
+    """Verify runtime OpenAPI specification registers exactly 45 endpoints matching contract."""
     openapi = app.openapi()
     paths = openapi.get("paths", {})
     ops = [
@@ -91,8 +91,8 @@ async def test_all_44_endpoints_accounted_in_openapi() -> None:
         for m in methods
         if m in ("get", "post", "put", "delete", "patch")
     ]
-    assert len(ops) == 44, (
-        f"Expected exactly 44 endpoint operations, found {len(ops)}: {ops}"
+    assert len(ops) == 45, (
+        f"Expected exactly 45 endpoint operations, found {len(ops)}: {ops}"
     )
 
 
@@ -381,55 +381,58 @@ async def test_chat_stream_guardrail_rejection(async_client: AsyncClient) -> Non
 
 @pytest.mark.asyncio
 async def test_rag_pipeline_endpoints(async_client: AsyncClient) -> None:
-    """Verify synchronous ingest (201), async ingest (202), task poll, query, and generate."""
+    """Verify single-container ingest (201), list, query, generate, and delete."""
     headers = auth_headers(tenant_id="tenant-rag-test")
 
-    # 1. Sync Ingestion (201 Created)
+    # 1. Ingestion (201 Created)
     r_sync = await async_client.post(
-        "/api/v1/rag/ingest?async_mode=false",
+        "/api/v1/rag/ingest",
         headers=headers,
         json={
             "title": "JakeAI Architecture Overview",
-            "content": "JakeAI uses LangGraph for multi-agent workflows and ONNX FastEmbed for embeddings.",
+            "content": "JakeAI uses a single canonical orchestrator and API embeddings with Qdrant.",
         },
     )
     assert r_sync.status_code == 201
-    assert r_sync.json()["status"] == "success"
+    doc_id = r_sync.json()["id"]
+    assert r_sync.json()["status"] == "ready"
 
-    # 2. Async Ingestion (202 Accepted)
-    r_async = await async_client.post(
-        "/api/v1/rag/ingest?async_mode=true",
-        headers=headers,
-        json={
-            "title": "Async Task Document",
-            "content": "This document is processed through the bounded background task queue.",
-        },
-    )
-    assert r_async.status_code == 503
-    assert "task_id" not in r_async.json()
+    # 2. List documents
+    r_list = await async_client.get("/api/v1/rag/documents", headers=headers)
+    assert r_list.status_code == 200
+    assert any(d["id"] == doc_id for d in r_list.json()["documents"])
+
+    # Deprecated /rag/tasks route returns 404
     r_poll = await async_client.get("/api/v1/rag/tasks/unissued-task", headers=headers)
     assert r_poll.status_code == 404
 
-    # 4. RAG Query
+    # 3. RAG Query
     r_query = await async_client.post(
         "/api/v1/rag/query",
         headers=headers,
-        json={"query": "LangGraph multi-agent workflows", "top_k": 3},
+        json={"query": "canonical orchestrator Qdrant", "top_k": 3},
     )
     assert r_query.status_code == 200
-    assert r_query.json()["query"] == "LangGraph multi-agent workflows"
+    assert r_query.json()["query"] == "canonical orchestrator Qdrant"
 
-    # 5. RAG Grounded Generation
+    # 4. RAG Grounded Generation
     r_gen = await async_client.post(
         "/api/v1/rag/generate",
         headers=headers,
-        json={"query": "What does JakeAI use for agent workflows?"},
+        json={"query": "What does JakeAI use for orchestration?"},
     )
     assert r_gen.status_code in (200, 503)
     if r_gen.status_code == 200:
         assert r_gen.json()["status"] in ("SUCCESS", "ABSTAINED")
     else:
         assert "detail" in r_gen.json()
+
+    # 5. Delete document
+    r_del = await async_client.delete(
+        f"/api/v1/rag/documents/{doc_id}", headers=headers
+    )
+    assert r_del.status_code == 200
+    assert r_del.json()["deleted"] is True
 
 
 # ==============================================================================
@@ -901,17 +904,17 @@ async def test_tenant_isolation_cross_tenant_access_rejected(
     )
     assert r_cross_byok.status_code == 404
 
-    # 3. RAG task isolation (404)
+    # 3. RAG document isolation (404)
     r_rag_a = await async_client.post(
-        "/api/v1/rag/ingest?async_mode=true",
+        "/api/v1/rag/ingest",
         headers=h_tenant_a,
-        json={"content": "Alpha trade secrets"},
+        json={"content": "Alpha trade secrets", "source": "alpha.txt"},
     )
-    assert r_rag_a.status_code == 503
-    rag_task_id = "unissued-task"
+    assert r_rag_a.status_code == 201
+    rag_doc_id = r_rag_a.json()["id"]
 
-    r_cross_rag = await async_client.get(
-        f"/api/v1/rag/tasks/{rag_task_id}", headers=h_tenant_b
+    r_cross_rag = await async_client.delete(
+        f"/api/v1/rag/documents/{rag_doc_id}", headers=h_tenant_b
     )
     assert r_cross_rag.status_code == 404
 

@@ -220,25 +220,15 @@ KNOWN_DEPENDENCIES: dict[str, dict[str, Any]] = {
             "tests/performance/scenarios/qdrant_scenario.py",
         ],
     },
-    "fastembed": {
-        "category": DependencyCategory.QDRANT_CLIENT,
+    "python-multipart": {
+        "category": DependencyCategory.FASTAPI,
         "is_direct": True,
         "affected_subsystems": [
-            "Local In-Process ONNX Embedding Engine",
-            "Vector Dimension Invariants",
+            "Multipart File Upload Parsing",
+            "RAG Document Ingestion",
         ],
         "critical_test_paths": [
-            "tests/unit/test_rag_embedding_and_points.py",
-            "tests/unit/test_fastembed_pillow_compat.py",
-        ],
-    },
-    "pillow": {
-        "category": DependencyCategory.QDRANT_CLIENT,
-        "is_direct": True,
-        "affected_subsystems": ["Image/PDF Ingestion", "FastEmbed Image Preprocessing"],
-        "critical_test_paths": [
-            "tests/unit/test_fastembed_pillow_compat.py",
-            "tests/unit/test_rag_parsers.py",
+            "tests/unit/test_rag_j4_pipeline.py",
         ],
     },
     "pypdf": {

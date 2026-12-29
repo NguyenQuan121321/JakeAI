@@ -17,11 +17,9 @@ sqlalchemy[asyncio]==2.1.10
 asyncpg==0.32.0
 alembic==1.20.1
 
-# Versioned metadata-only compatibility release; provenance/advisory gate is mandatory.
---find-links ./vendor
-fastembed==0.8.0+jakeai.1
-Pillow==13.0.0
+# Versioned dependencies for document parsing & multipart upload
 pypdf==7.4.2
+python-multipart==0.0.37
 
 # HTTP Client
 httpx==0.28.1

@@ -88,6 +88,7 @@ pnpm-debug.log*
 redis_data/
 qdrant_storage/
 data/
+**/bm25_index.json
 
 # Logs
 logs/

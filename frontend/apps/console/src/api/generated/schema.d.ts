@@ -235,7 +235,7 @@ export interface paths {
         put?: never;
         /**
          * Ingest document into tenant RAG index
-         * @description Chunk, embed, and index document into tenant-isolated stores. Supports asynchronous bounded task queue (202 Accepted) or synchronous ingestion (201 Created).
+         * @description Accepts either a multipart/form-data file upload (.txt, .md, .pdf up to 10 MB) or an application/json text payload. Chunks, embeds via API embeddings, upserts into Qdrant, and records lifecycle state in rag_documents.
          */
         post: operations["ingest_document_api_v1_rag_ingest_post"];
         delete?: never;
@@ -244,7 +244,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/rag/tasks/{task_id}": {
+    "/api/v1/rag/documents": {
         parameters: {
             query?: never;
             header?: never;
@@ -252,13 +252,33 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Poll status of asynchronous ingestion task
-         * @description Retrieve the current status, chunk count, and execution outcome of an ingestion task.
+         * List tenant RAG documents
+         * @description List all indexed RAG documents for the authenticated tenant, excluding deleting items.
          */
-        get: operations["get_ingestion_task_api_v1_rag_tasks__task_id__get"];
+        get: operations["list_documents_api_v1_rag_documents_get"];
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/rag/documents/{doc_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a tenant RAG document
+         * @description Marks document deleting, deletes Qdrant vectors scoped by tenant_id and document_id, then deletes SQL metadata.
+         */
+        delete: operations["delete_document_api_v1_rag_documents__doc_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -275,7 +295,7 @@ export interface paths {
         put?: never;
         /**
          * Query tenant-isolated RAG index
-         * @description Retrieve relevant document chunks using hybrid dense vector and sparse lexical search.
+         * @description Retrieve relevant document chunks using tenant-isolated dense Qdrant vector search.
          */
         post: operations["query_documents_api_v1_rag_query_post"];
         delete?: never;
@@ -294,8 +314,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Generate grounded answer via 10-step RAG pipeline
-         * @description Execute full 10-step RAG: hybrid search, rerank, context select, grounded synthesis, and citation mapping.
+         * Generate grounded answer via dense RAG pipeline
+         * @description Execute dense Qdrant search, context packing, rate limiting, FinOps accounting, grounded synthesis, and citation mapping.
          */
         post: operations["generate_rag_answer_api_v1_rag_generate_post"];
         delete?: never;
@@ -1257,58 +1277,68 @@ export interface components {
             score: number;
         };
         /**
-         * DocumentIngestRequest
-         * @description Payload for ingesting raw documents into tenant-isolated RAG indexes.
-         */
-        DocumentIngestRequest: {
-            /**
-             * Content
-             * @description Raw document text to be chunked and indexed
-             * @default
-             */
-            content: string;
-            /**
-             * Text
-             * @description Alias for content
-             */
-            text?: string | null;
-            /**
-             * Source
-             * @description Source document name, URL, or identifier
-             * @default Internal Document
-             */
-            source: string;
-            /**
-             * Metadata
-             * @description Arbitrary metadata attached to each document chunk
-             */
-            metadata?: {
-                [key: string]: unknown;
-            };
-            /**
-             * Chunk Size
-             * @description Maximum characters per document chunk
-             * @default 500
-             */
-            chunk_size: number;
-            /**
-             * Chunk Overlap
-             * @description Character overlap between consecutive chunks
-             * @default 50
-             */
-            chunk_overlap: number;
-        };
-        /**
          * DocumentIngestResponse
-         * @description Outcome metadata of document ingestion pipeline execution.
+         * @description Outcome metadata of document ingestion including SQL catalog fields.
          */
         DocumentIngestResponse: {
             /**
+             * Id
+             * @description RAG document catalog UUID
+             */
+            id: string;
+            /**
+             * Filename
+             * @description Sanitized document filename or source title
+             */
+            filename: string;
+            /**
+             * Content Type
+             * @description Validated MIME type
+             * @default text/plain
+             */
+            content_type: string;
+            /**
+             * Byte Size
+             * @description Uploaded document byte size
+             * @default 0
+             */
+            byte_size: number;
+            /**
+             * Chunk Count
+             * @description Number of indexed chunks
+             * @default 0
+             */
+            chunk_count: number;
+            /**
+             * Embedding Model
+             * @description Embedding model identifier
+             * @default
+             */
+            embedding_model: string;
+            /**
+             * Embedding Dim
+             * @description Embedding vector dimension
+             * @default 0
+             */
+            embedding_dim: number;
+            /**
+             * Qdrant Collection
+             * @description Target dimension-safe Qdrant collection name
+             * @default
+             */
+            qdrant_collection: string;
+            /**
              * Status
-             * @description Ingestion status
-             * @default success
+             * @description Document lifecycle status
+             * @default ready
              */
             status: string;
+            /**
+             * Created At
+             * Format: date-time
+             * @description UTC creation timestamp
+             */
+            created_at?: string;
             /**
              * Indexed Chunks
              * @description Total chunks generated and indexed
@@ -1638,72 +1668,6 @@ export interface components {
             };
         };
         /**
-         * IngestionTaskResponse
-         * @description Client-facing response for enqueued ingestion job.
-         */
-        IngestionTaskResponse: {
-            /** Task Id */
-            task_id: string;
-            /** Tenant Id */
-            tenant_id: string;
-            status: components["schemas"]["IngestionTaskStatus"];
-            /** Source */
-            source: string;
-            /** Created At */
-            created_at: number;
-            /** Poll Url */
-            poll_url: string;
-            /**
-             * Message
-             * @default Document ingestion job accepted for asynchronous processing
-             */
-            message: string;
-        };
-        /**
-         * IngestionTaskState
-         * @description Full persistent state of an ingestion task.
-         */
-        IngestionTaskState: {
-            /** Task Id */
-            task_id: string;
-            /** Tenant Id */
-            tenant_id: string;
-            status: components["schemas"]["IngestionTaskStatus"];
-            /** Source */
-            source: string;
-            /** Content */
-            content: string;
-            /** Metadata */
-            metadata?: {
-                [key: string]: unknown;
-            };
-            /**
-             * Chunk Size
-             * @default 500
-             */
-            chunk_size: number;
-            /**
-             * Chunk Overlap
-             * @default 50
-             */
-            chunk_overlap: number;
-            /** Created At */
-            created_at?: number;
-            /** Started At */
-            started_at?: number | null;
-            /** Completed At */
-            completed_at?: number | null;
-            /** Error */
-            error?: string | null;
-            result?: components["schemas"]["DocumentIngestResponse"] | null;
-        };
-        /**
-         * IngestionTaskStatus
-         * @description Lifecycle status of an asynchronous document ingestion job.
-         * @enum {string}
-         */
-        IngestionTaskStatus: "queued" | "processing" | "completed" | "failed";
-        /**
          * MessageItem
          * @description Public DTO for one persisted conversation message.
          */
@@ -1894,8 +1858,68 @@ export interface components {
             warning: string | null;
         };
         /**
+         * RAGDocumentDeleteResponse
+         * @description Result of deleting a RAG document from Qdrant and PostgreSQL.
+         */
+        RAGDocumentDeleteResponse: {
+            /** Id */
+            id: string;
+            /** Tenant Id */
+            tenant_id: string;
+            /** Deleted */
+            deleted: boolean;
+        };
+        /**
+         * RAGDocumentItem
+         * @description Tenant-scoped RAG document catalog entry.
+         */
+        RAGDocumentItem: {
+            /** Id */
+            id: string;
+            /** Filename */
+            filename: string;
+            /** Content Type */
+            content_type: string;
+            /** Byte Size */
+            byte_size: number;
+            /** Chunk Count */
+            chunk_count: number;
+            /** Embedding Model */
+            embedding_model: string;
+            /** Embedding Dim */
+            embedding_dim: number;
+            /** Qdrant Collection */
+            qdrant_collection: string;
+            /** Status */
+            status: string;
+            /** Error Message */
+            error_message?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * RAGDocumentListResponse
+         * @description Paginated list of tenant RAG documents.
+         */
+        RAGDocumentListResponse: {
+            /** Tenant Id */
+            tenant_id: string;
+            /** Documents */
+            documents: components["schemas"]["RAGDocumentItem"][];
+            /** Total */
+            total: number;
+        };
+        /**
          * RAGGenerateRequest
-         * @description Payload for full 10-step RAG grounded generation.
+         * @description Payload for grounded RAG generation.
          */
         RAGGenerateRequest: {
             /**
@@ -1923,7 +1947,7 @@ export interface components {
         };
         /**
          * RAGGenerateResponse
-         * @description Outcome of full 10-step RAG grounded generation.
+         * @description Outcome of grounded RAG generation.
          */
         RAGGenerateResponse: {
             /** Query */
@@ -2390,6 +2414,61 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /**
+         * DocumentIngestRequest
+         * @description Payload for ingesting raw document text into tenant-isolated RAG storage.
+         */
+        DocumentIngestRequest: {
+            /**
+             * Content
+             * @description Raw document text to be chunked and indexed
+             * @default
+             */
+            content: string;
+            /**
+             * Text
+             * @description Alias for content
+             * @default null
+             */
+            text: string | null;
+            /**
+             * Source
+             * @description Source document name, title, or identifier
+             * @default Internal Document
+             */
+            source: string;
+            /**
+             * Title
+             * @description Optional alias for source
+             * @default null
+             */
+            title: string | null;
+            /**
+             * Filename
+             * @description Optional alias for source
+             * @default null
+             */
+            filename: string | null;
+            /**
+             * Metadata
+             * @description Arbitrary metadata attached to each document chunk
+             */
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Chunk Size
+             * @description Maximum characters per document chunk
+             * @default 500
+             */
+            chunk_size: number;
+            /**
+             * Chunk Overlap
+             * @description Character overlap between consecutive chunks
+             * @default 50
+             */
+            chunk_overlap: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -2670,10 +2749,7 @@ export interface operations {
     };
     ingest_document_api_v1_rag_ingest_post: {
         parameters: {
-            query?: {
-                /** @description Enqueue document for asynchronous bounded worker processing (202 Accepted) */
-                async_mode?: boolean;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -2681,25 +2757,25 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DocumentIngestRequest"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                    title?: string;
+                    /** @default 500 */
+                    chunk_size?: number;
+                    /** @default 50 */
+                    chunk_overlap?: number;
+                };
             };
         };
         responses: {
-            /** @description Document ingested synchronously */
+            /** @description Successful Response */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["DocumentIngestResponse"];
-                };
-            };
-            /** @description Document ingestion job enqueued for bounded background processing */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IngestionTaskResponse"];
                 };
             };
             /** @description Validation Error */
@@ -2713,12 +2789,44 @@ export interface operations {
             };
         };
     };
-    get_ingestion_task_api_v1_rag_tasks__task_id__get: {
+    list_documents_api_v1_rag_documents_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RAGDocumentListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_document_api_v1_rag_documents__doc_id__delete: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                task_id: string;
+                doc_id: string;
             };
             cookie?: never;
         };
@@ -2730,7 +2838,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["IngestionTaskState"];
+                    "application/json": components["schemas"]["RAGDocumentDeleteResponse"];
                 };
             };
             /** @description Validation Error */

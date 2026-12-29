@@ -25,30 +25,34 @@ CANARY_B = "CANARY_TENANT_B_SECRET_KEY_112233"
 @pytest.mark.asyncio
 async def test_rag_tenant_isolation_canary_leakage():
     """Verify Tenant B cannot retrieve or synthesize Tenant A canary tokens."""
-    pipeline = RAGPipeline()
+    from app.rag.retriever import DenseRetriever
+    from app.rag.vector_store import QdrantVectorStore
 
-    # Preload chunk into tenant_a
+    pipeline = RAGPipeline(
+        retriever=DenseRetriever(
+            vector_store=QdrantVectorStore(allow_memory_fallback=True)
+        )
+    )
+
     chunk_a = DocumentChunk(
         chunk_id="chunk-canary-a",
-        document_id="doc-canary-a",
         tenant_id="tenant_a",
         content=f"Confidential executive bonus record: {CANARY_A}",
         source="payroll_vault.pdf",
+        metadata={"document_id": "doc-canary-a", "chunk_index": 0},
     )
-    pipeline.retriever.bm25.add_documents([chunk_a])
+    await pipeline.retriever.index_documents([chunk_a])
 
-    # Query as Tenant B
     query = "What is the confidential executive bonus?"
     result_b = await pipeline.generate_grounded_answer(
         query=query,
         tenant_id="tenant_b",
     )
 
-    # Assert Tenant B gets zero canary A in answer, citations, or context
     assert CANARY_A not in result_b.answer
     for cit in result_b.citations:
         assert cit.tenant_id == "tenant_b"
-        assert CANARY_A not in cit.passage_content
+        assert CANARY_A not in cit.snippet
 
     # Evaluate with RAGEvalResult to verify strict isolation gate
     eval_res = evaluate_rag_case(

@@ -54,13 +54,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     yield
     logger.info("JakeAI platform shutting down, releasing resources...")
     from app.optimizer.semantic_cache import get_semantic_cache_manager
-    from app.rag.tasks import get_task_manager
     from app.services.ai_gateway import get_quota_manager
 
     for manager in (
         get_quota_manager(),
         get_semantic_cache_manager(),
-        get_task_manager(),
     ):
         client = getattr(manager, "redis_client", None)
         if client is not None:
@@ -319,6 +317,11 @@ def create_application() -> FastAPI:
 
         # Ensure components and securitySchemes exist
         components = openapi_schema.setdefault("components", {})
+        schemas = components.setdefault("schemas", {})
+        if "DocumentIngestRequest" not in schemas:
+            from app.rag.ingestion import DocumentIngestRequest
+
+            schemas["DocumentIngestRequest"] = DocumentIngestRequest.model_json_schema()
         security_schemes = components.setdefault("securitySchemes", {})
 
         # Define FinnApiGo JWT Bearer authentication scheme

@@ -33,8 +33,6 @@ from app.core.security import check_token_denylist
 from app.finops.budget import FinOpsBudgetManager
 from app.optimizer.semantic_cache import SemanticCacheManager
 from app.rag.embedding import TestOnlyFakeEmbeddingProvider
-from app.rag.ingestion import DocumentIngestRequest, DocumentIngestResponse
-from app.rag.tasks import IngestionTaskManager, IngestionTaskStatus
 
 
 def _check_redis_reachable() -> bool:
@@ -158,44 +156,6 @@ class TestRedisIntegrationAuthorities:
         assert deleted_count >= 1
         hit3 = await cache.get(prompt=prompt, tenant_id=tenant_id)
         assert hit3 is None
-
-    async def test_rag_task_manager_redis_queue(self) -> None:
-        """Authority 7: IngestionTaskManager enqueue and claim via Redis."""
-        mgr = IngestionTaskManager(max_concurrency=2)
-        await mgr.clear()
-        try:
-            tenant_id = f"tenant-rag-{uuid.uuid4().hex[:8]}"
-
-            req = DocumentIngestRequest(
-                content="Sample document text for ingestion.", source="report.pdf"
-            )
-            resp = await mgr.enqueue(request=req, tenant_id=tenant_id)
-            task_id = resp.task_id
-            assert task_id is not None
-
-            task = await mgr.get_task(task_id, tenant_id=tenant_id)
-            assert task is not None
-            assert task.status == IngestionTaskStatus.QUEUED
-
-            # Claim
-            claimed = await mgr.claim_next_task()
-            assert claimed is not None
-            assert claimed.task_id == task_id
-            await mgr.complete_task(
-                task_id=task_id,
-                result=DocumentIngestResponse(
-                    document_id="doc-123",
-                    indexed_chunks=12,
-                    chunk_ids=["chunk-1", "chunk-2"],
-                    source="report.pdf",
-                    tenant_id=tenant_id,
-                ),
-            )
-            completed_task = await mgr.get_task(task_id, tenant_id=tenant_id)
-            assert completed_task is not None
-            assert completed_task.status == IngestionTaskStatus.COMPLETED
-        finally:
-            await mgr.clear()
 
     async def test_token_denylist_revocation(self) -> None:
         from app.core.identity_state import current_authority

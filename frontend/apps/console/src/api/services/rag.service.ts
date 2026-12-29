@@ -42,6 +42,20 @@ export class RAGService {
     );
     return res.data;
   }
+
+  public async listDocuments(limit = 100, offset = 0): Promise<unknown> {
+    const res = await apiClient.get<unknown>(
+      `/api/v1/rag/documents?limit=${limit}&offset=${offset}`
+    );
+    return res.data;
+  }
+
+  public async deleteDocument(docId: string): Promise<unknown> {
+    const res = await apiClient.delete<unknown>(
+      `/api/v1/rag/documents/${encodeURIComponent(docId)}`
+    );
+    return res.data;
+  }
 }
 
 export const ragService = new RAGService();

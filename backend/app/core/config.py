@@ -60,13 +60,12 @@ class Settings(BaseSettings):
     EXACT_CACHE_ENABLED: bool = False
     EXACT_CACHE_TTL_SECONDS: int = 300
 
-    # Context & Data Management (RAG) Settings
-    EMBEDDING_PROVIDER: str = "fastembed"
-    EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
-    EMBEDDING_DIMENSION: int = 384
+    # Context & Data Management (RAG) Settings (API-First Embeddings)
+    EMBEDDING_PROVIDER: str = "gemini"
+    EMBEDDING_MODEL: str = "text-embedding-004"
+    EMBEDDING_DIMENSION: int = 768
     EMBEDDING_VERSION: str = "v1.0"
-    RERANKER_MODEL: str = "BAAI/bge-reranker-base"
-    BM25_STORAGE_PATH: str = "data/bm25_index.json"
+    EMBEDDING_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0, le=60.0)
 
     # Model Provider API Keys
     GEMINI_API_KEY: str | None = Field(default=None, repr=False, exclude=True)
@@ -208,6 +207,10 @@ class Settings(BaseSettings):
                 raise ValueError
             if self.BYOK_STORAGE_BACKEND != "sql":
                 raise ValueError
+            if self.EMBEDDING_PROVIDER.lower() not in {"gemini", "openai"}:
+                raise ValueError(
+                    "Production EMBEDDING_PROVIDER must be 'gemini' or 'openai'"
+                )
         except ValueError:
             raise ValueError(
                 "Production secrets require distinct provisioned signing/internal/service/audit/encryption material, key IDs, and PostgreSQL DATABASE_URL"

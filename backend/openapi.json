@@ -383,8 +383,84 @@
           "RAG"
         ],
         "summary": "Ingest document into tenant RAG index",
-        "description": "Chunk, embed, and index document into tenant-isolated stores. Supports asynchronous bounded task queue (202 Accepted) or synchronous ingestion (201 Created).",
+        "description": "Accepts either a multipart/form-data file upload (.txt, .md, .pdf up to 10 MB) or an application/json text payload. Chunks, embeds via API embeddings, upserts into Qdrant, and records lifecycle state in rag_documents.",
         "operationId": "ingest_document_api_v1_rag_ingest_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentIngestRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "chunk_size": {
+                    "type": "integer",
+                    "maximum": 4000.0,
+                    "minimum": 50.0,
+                    "default": 500
+                  },
+                  "chunk_overlap": {
+                    "type": "integer",
+                    "maximum": 1000.0,
+                    "minimum": 0.0,
+                    "default": 50
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "file"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentIngestResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "FinnApiGoAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rag/documents": {
+      "get": {
+        "tags": [
+          "RAG"
+        ],
+        "summary": "List tenant RAG documents",
+        "description": "List all indexed RAG documents for the authenticated tenant, excluding deleting items.",
+        "operationId": "list_documents_api_v1_rag_documents_get",
         "security": [
           {
             "FinnApiGoAuth": []
@@ -392,54 +468,36 @@
         ],
         "parameters": [
           {
-            "name": "async_mode",
+            "name": "limit",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "boolean",
-              "description": "Enqueue document for asynchronous bounded worker processing (202 Accepted)",
-              "default": false,
-              "title": "Async Mode"
-            },
-            "description": "Enqueue document for asynchronous bounded worker processing (202 Accepted)"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DocumentIngestRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Document ingested synchronously",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/DocumentIngestResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/IngestionTaskResponse"
-                    }
-                  ],
-                  "title": "Response Ingest Document Api V1 Rag Ingest Post",
-                  "$ref": "#/components/schemas/DocumentIngestResponse"
-                }
-              }
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
             }
           },
-          "202": {
-            "description": "Document ingestion job enqueued for bounded background processing",
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngestionTaskResponse"
+                  "$ref": "#/components/schemas/RAGDocumentListResponse"
                 }
               }
             }
@@ -457,14 +515,14 @@
         }
       }
     },
-    "/api/v1/rag/tasks/{task_id}": {
-      "get": {
+    "/api/v1/rag/documents/{doc_id}": {
+      "delete": {
         "tags": [
           "RAG"
         ],
-        "summary": "Poll status of asynchronous ingestion task",
-        "description": "Retrieve the current status, chunk count, and execution outcome of an ingestion task.",
-        "operationId": "get_ingestion_task_api_v1_rag_tasks__task_id__get",
+        "summary": "Delete a tenant RAG document",
+        "description": "Marks document deleting, deletes Qdrant vectors scoped by tenant_id and document_id, then deletes SQL metadata.",
+        "operationId": "delete_document_api_v1_rag_documents__doc_id__delete",
         "security": [
           {
             "FinnApiGoAuth": []
@@ -472,12 +530,12 @@
         ],
         "parameters": [
           {
-            "name": "task_id",
+            "name": "doc_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "title": "Task Id"
+              "title": "Doc Id"
             }
           }
         ],
@@ -487,7 +545,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngestionTaskState"
+                  "$ref": "#/components/schemas/RAGDocumentDeleteResponse"
                 }
               }
             }
@@ -511,7 +569,7 @@
           "RAG"
         ],
         "summary": "Query tenant-isolated RAG index",
-        "description": "Retrieve relevant document chunks using hybrid dense vector and sparse lexical search.",
+        "description": "Retrieve relevant document chunks using tenant-isolated dense Qdrant vector search.",
         "operationId": "query_documents_api_v1_rag_query_post",
         "requestBody": {
           "content": {
@@ -557,8 +615,8 @@
         "tags": [
           "RAG"
         ],
-        "summary": "Generate grounded answer via 10-step RAG pipeline",
-        "description": "Execute full 10-step RAG: hybrid search, rerank, context select, grounded synthesis, and citation mapping.",
+        "summary": "Generate grounded answer via dense RAG pipeline",
+        "description": "Execute dense Qdrant search, context packing, rate limiting, FinOps accounting, grounded synthesis, and citation mapping.",
         "operationId": "generate_rag_answer_api_v1_rag_generate_post",
         "requestBody": {
           "content": {
@@ -2794,66 +2852,65 @@
         "title": "DocumentChunk",
         "description": "Atomic text chunk stored in dense/sparse indexes with tenant scoping."
       },
-      "DocumentIngestRequest": {
-        "properties": {
-          "content": {
-            "type": "string",
-            "title": "Content",
-            "description": "Raw document text to be chunked and indexed",
-            "default": ""
-          },
-          "text": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Text",
-            "description": "Alias for content"
-          },
-          "source": {
-            "type": "string",
-            "title": "Source",
-            "description": "Source document name, URL, or identifier",
-            "default": "Internal Document"
-          },
-          "metadata": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Metadata",
-            "description": "Arbitrary metadata attached to each document chunk"
-          },
-          "chunk_size": {
-            "type": "integer",
-            "maximum": 4000.0,
-            "minimum": 50.0,
-            "title": "Chunk Size",
-            "description": "Maximum characters per document chunk",
-            "default": 500
-          },
-          "chunk_overlap": {
-            "type": "integer",
-            "maximum": 1000.0,
-            "minimum": 0.0,
-            "title": "Chunk Overlap",
-            "description": "Character overlap between consecutive chunks",
-            "default": 50
-          }
-        },
-        "type": "object",
-        "title": "DocumentIngestRequest",
-        "description": "Payload for ingesting raw documents into tenant-isolated RAG indexes."
-      },
       "DocumentIngestResponse": {
         "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "RAG document catalog UUID"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename",
+            "description": "Sanitized document filename or source title"
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type",
+            "description": "Validated MIME type",
+            "default": "text/plain"
+          },
+          "byte_size": {
+            "type": "integer",
+            "title": "Byte Size",
+            "description": "Uploaded document byte size",
+            "default": 0
+          },
+          "chunk_count": {
+            "type": "integer",
+            "title": "Chunk Count",
+            "description": "Number of indexed chunks",
+            "default": 0
+          },
+          "embedding_model": {
+            "type": "string",
+            "title": "Embedding Model",
+            "description": "Embedding model identifier",
+            "default": ""
+          },
+          "embedding_dim": {
+            "type": "integer",
+            "title": "Embedding Dim",
+            "description": "Embedding vector dimension",
+            "default": 0
+          },
+          "qdrant_collection": {
+            "type": "string",
+            "title": "Qdrant Collection",
+            "description": "Target dimension-safe Qdrant collection name",
+            "default": ""
+          },
           "status": {
             "type": "string",
             "title": "Status",
-            "description": "Ingestion status",
-            "default": "success"
+            "description": "Document lifecycle status",
+            "default": "ready"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At",
+            "description": "UTC creation timestamp"
           },
           "indexed_chunks": {
             "type": "integer",
@@ -2881,13 +2938,15 @@
         },
         "type": "object",
         "required": [
+          "id",
+          "filename",
           "indexed_chunks",
           "chunk_ids",
           "source",
           "tenant_id"
         ],
         "title": "DocumentIngestResponse",
-        "description": "Outcome metadata of document ingestion pipeline execution."
+        "description": "Outcome metadata of document ingestion including SQL catalog fields."
       },
       "FinOpsRecord": {
         "properties": {
@@ -3394,155 +3453,6 @@
         "title": "HealthResponse",
         "description": "Health check status response model."
       },
-      "IngestionTaskResponse": {
-        "properties": {
-          "task_id": {
-            "type": "string",
-            "title": "Task Id"
-          },
-          "tenant_id": {
-            "type": "string",
-            "title": "Tenant Id"
-          },
-          "status": {
-            "$ref": "#/components/schemas/IngestionTaskStatus"
-          },
-          "source": {
-            "type": "string",
-            "title": "Source"
-          },
-          "created_at": {
-            "type": "number",
-            "title": "Created At"
-          },
-          "poll_url": {
-            "type": "string",
-            "title": "Poll Url"
-          },
-          "message": {
-            "type": "string",
-            "title": "Message",
-            "default": "Document ingestion job accepted for asynchronous processing"
-          }
-        },
-        "type": "object",
-        "required": [
-          "task_id",
-          "tenant_id",
-          "status",
-          "source",
-          "created_at",
-          "poll_url"
-        ],
-        "title": "IngestionTaskResponse",
-        "description": "Client-facing response for enqueued ingestion job."
-      },
-      "IngestionTaskState": {
-        "properties": {
-          "task_id": {
-            "type": "string",
-            "title": "Task Id"
-          },
-          "tenant_id": {
-            "type": "string",
-            "title": "Tenant Id"
-          },
-          "status": {
-            "$ref": "#/components/schemas/IngestionTaskStatus"
-          },
-          "source": {
-            "type": "string",
-            "title": "Source"
-          },
-          "content": {
-            "type": "string",
-            "title": "Content"
-          },
-          "metadata": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Metadata"
-          },
-          "chunk_size": {
-            "type": "integer",
-            "title": "Chunk Size",
-            "default": 500
-          },
-          "chunk_overlap": {
-            "type": "integer",
-            "title": "Chunk Overlap",
-            "default": 50
-          },
-          "created_at": {
-            "type": "number",
-            "title": "Created At"
-          },
-          "started_at": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Started At"
-          },
-          "completed_at": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Completed At"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "result": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DocumentIngestResponse"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "task_id",
-          "tenant_id",
-          "status",
-          "source",
-          "content"
-        ],
-        "title": "IngestionTaskState",
-        "description": "Full persistent state of an ingestion task."
-      },
-      "IngestionTaskStatus": {
-        "type": "string",
-        "enum": [
-          "queued",
-          "processing",
-          "completed",
-          "failed"
-        ],
-        "title": "IngestionTaskStatus",
-        "description": "Lifecycle status of an asynchronous document ingestion job."
-      },
       "MessageItem": {
         "properties": {
           "id": {
@@ -3881,6 +3791,134 @@
         "title": "QuotaStatus",
         "description": "Current tenant quota consumption and status."
       },
+      "RAGDocumentDeleteResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "tenant_id": {
+            "type": "string",
+            "title": "Tenant Id"
+          },
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "tenant_id",
+          "deleted"
+        ],
+        "title": "RAGDocumentDeleteResponse",
+        "description": "Result of deleting a RAG document from Qdrant and PostgreSQL."
+      },
+      "RAGDocumentItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type"
+          },
+          "byte_size": {
+            "type": "integer",
+            "title": "Byte Size"
+          },
+          "chunk_count": {
+            "type": "integer",
+            "title": "Chunk Count"
+          },
+          "embedding_model": {
+            "type": "string",
+            "title": "Embedding Model"
+          },
+          "embedding_dim": {
+            "type": "integer",
+            "title": "Embedding Dim"
+          },
+          "qdrant_collection": {
+            "type": "string",
+            "title": "Qdrant Collection"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "filename",
+          "content_type",
+          "byte_size",
+          "chunk_count",
+          "embedding_model",
+          "embedding_dim",
+          "qdrant_collection",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "RAGDocumentItem",
+        "description": "Tenant-scoped RAG document catalog entry."
+      },
+      "RAGDocumentListResponse": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "title": "Tenant Id"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/RAGDocumentItem"
+            },
+            "type": "array",
+            "title": "Documents"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "documents",
+          "total"
+        ],
+        "title": "RAGDocumentListResponse",
+        "description": "Paginated list of tenant RAG documents."
+      },
       "RAGGenerateRequest": {
         "properties": {
           "query": {
@@ -3924,7 +3962,7 @@
           "query"
         ],
         "title": "RAGGenerateRequest",
-        "description": "Payload for full 10-step RAG grounded generation."
+        "description": "Payload for grounded RAG generation."
       },
       "RAGGenerateResponse": {
         "properties": {
@@ -4015,7 +4053,7 @@
           "latency_ms"
         ],
         "title": "RAGGenerateResponse",
-        "description": "Outcome of full 10-step RAG grounded generation."
+        "description": "Outcome of grounded RAG generation."
       },
       "RAGQueryRequest": {
         "properties": {
@@ -4800,6 +4838,86 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "DocumentIngestRequest": {
+        "description": "Payload for ingesting raw document text into tenant-isolated RAG storage.",
+        "properties": {
+          "content": {
+            "default": "",
+            "description": "Raw document text to be chunked and indexed",
+            "title": "Content",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Alias for content",
+            "title": "Text"
+          },
+          "source": {
+            "default": "Internal Document",
+            "description": "Source document name, title, or identifier",
+            "title": "Source",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional alias for source",
+            "title": "Title"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional alias for source",
+            "title": "Filename"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "Arbitrary metadata attached to each document chunk",
+            "title": "Metadata",
+            "type": "object"
+          },
+          "chunk_size": {
+            "default": 500,
+            "description": "Maximum characters per document chunk",
+            "maximum": 4000,
+            "minimum": 50,
+            "title": "Chunk Size",
+            "type": "integer"
+          },
+          "chunk_overlap": {
+            "default": 50,
+            "description": "Character overlap between consecutive chunks",
+            "maximum": 1000,
+            "minimum": 0,
+            "title": "Chunk Overlap",
+            "type": "integer"
+          }
+        },
+        "title": "DocumentIngestRequest",
+        "type": "object"
       }
     },
     "securitySchemes": {

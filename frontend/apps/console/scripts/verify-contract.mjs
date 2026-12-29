@@ -96,7 +96,8 @@ const FRONTEND_JAKEAI_CONTRACT = [
   { method: "POST", path: "/api/v1/rag/query", service: "rag.service.ts" },
   { method: "POST", path: "/api/v1/rag/generate", service: "rag.service.ts" },
   { method: "POST", path: "/api/v1/rag/ingest", service: "rag.service.ts" },
-  { method: "GET", path: "/api/v1/rag/tasks/{task_id}", service: "rag.service.ts" },
+  { method: "GET", path: "/api/v1/rag/documents", service: "rag.service.ts" },
+  { method: "DELETE", path: "/api/v1/rag/documents/{doc_id}", service: "rag.service.ts" },
 
   // Analytics
   { method: "GET", path: "/api/v1/analytics/dashboard", service: "analytics.service.ts" },

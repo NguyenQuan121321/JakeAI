@@ -1,18 +1,4 @@
-"""Comprehensive Qdrant Vector Integration Test Suite (INT-018).
-
-Verifies real interactions between JakeAI components and the Qdrant vector database:
-1. QdrantVectorStore (collection management, dense embeddings, multi-tenant isolation)
-2. SemanticCacheManager (Tier 2 vector semantic similarity cache)
-3. HybridRetriever (Qdrant dense vector fusion with sparse BM25)
-
-Mandatory failure cases tested across Qdrant vector consumers:
-- unavailable (Qdrant unreachable -> in-memory fallback without crash)
-- timeout (query times out -> in-memory store fallback)
-- dimension mismatch (incompatible vector dimension -> raises DimensionMismatchError)
-- connection failure (socket reset -> graceful fallback with backoff)
-- partial failure (dense fails, sparse succeeds -> degraded sparse mode in HybridRetriever)
-- recovery (Qdrant service restored -> reconnect and normal dense retrieval)
-"""
+"""Qdrant Vector Store Integration Test Suite (Dense-Only v1.0)."""
 
 from __future__ import annotations
 
@@ -24,28 +10,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.core.config import get_settings
-from app.rag.bm25 import BM25Retriever
 from app.rag.embedding import TestOnlyFakeEmbeddingProvider
 from app.rag.models import DocumentChunk
-from app.rag.retriever import HybridRetriever
-from app.rag.vector_store import DimensionMismatchError, QdrantVectorStore
-
-
-def _check_qdrant_reachable() -> bool:
-    """Probe if real Qdrant service is reachable."""
-    import socket
-
-    try:
-        sock = socket.socket()
-        sock.settimeout(0.3)
-        sock.connect(("localhost", 6333))
-        sock.close()
-        return True
-    except Exception:
-        return False
-
-
-QDRANT_AVAILABLE = _check_qdrant_reachable()
+from app.rag.retriever import DenseRetriever
+from app.rag.vector_store import (
+    DimensionMismatchError,
+    QdrantVectorStore,
+    VectorStoreUnavailableError,
+)
 
 
 @pytest.fixture
@@ -55,21 +27,21 @@ def fake_embedding_provider() -> TestOnlyFakeEmbeddingProvider:
 
 @pytest.mark.asyncio
 class TestQdrantIntegrationAuthorities:
-    """Integration verification across Qdrant vector storage consumers."""
-
-    async def test_qdrant_vector_store_upsert_search_and_tenant_isolation(
+    async def test_qdrant_vector_store_upsert_search_delete_and_tenant_isolation(
         self,
         fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
     ) -> None:
-        """Authority 1: QdrantVectorStore collection upsert, search, and tenant boundary."""
-        col_name = f"test_col_{uuid.uuid4().hex[:8]}"
+        col_name = f"jakeai_docs_test_{uuid.uuid4().hex[:8]}"
         store = QdrantVectorStore(
             collection_name=col_name,
             embedding_provider=fake_embedding_provider,
+            allow_memory_fallback=True,
         )
 
         tenant_a = f"tenant-qa-{uuid.uuid4().hex[:8]}"
         tenant_b = f"tenant-qb-{uuid.uuid4().hex[:8]}"
+        doc_a_id = str(uuid.uuid4())
+        doc_b_id = str(uuid.uuid4())
 
         chunks_a = [
             DocumentChunk(
@@ -77,7 +49,7 @@ class TestQdrantIntegrationAuthorities:
                 content="Enterprise balance sheet reveals high liquidity and cash surplus.",
                 tenant_id=tenant_a,
                 source="annual_report_2025.txt",
-                metadata={"type": "finance"},
+                metadata={"document_id": doc_a_id, "chunk_index": 0},
             ),
         ]
         chunks_b = [
@@ -86,120 +58,103 @@ class TestQdrantIntegrationAuthorities:
                 content="Foreign tenant secret confidential acquisition target document.",
                 tenant_id=tenant_b,
                 source="mna_confidential.txt",
-                metadata={"type": "mna"},
+                metadata={"document_id": doc_b_id, "chunk_index": 0},
             ),
         ]
 
-        # Upsert both tenants
         await store.upsert(chunks_a)
         await store.upsert(chunks_b)
 
-        # Search for tenant A
         results_a = await store.search(
-            query="balance sheet liquidity",
-            tenant_id=tenant_a,
-            top_k=5,
+            query="balance sheet liquidity", tenant_id=tenant_a, top_k=5
         )
         assert len(results_a) > 0
-        assert results_a[0].tenant_id == tenant_a
-        assert "liquidity" in results_a[0].content
+        assert all(doc.tenant_id == tenant_a for doc in results_a)
 
-        # Search for tenant B - verify tenant A's documents are NEVER returned
         results_b = await store.search(
-            query="balance sheet liquidity",
-            tenant_id=tenant_b,
-            top_k=5,
+            query="balance sheet liquidity", tenant_id=tenant_b, top_k=5
         )
-        for doc in results_b:
-            assert doc.tenant_id == tenant_b
-            assert doc.tenant_id != tenant_a
+        assert all(doc.tenant_id == tenant_b for doc in results_b)
 
-    # Tier-2 Qdrant semantic cache was removed in J2; RAG Qdrant tests remain below.
+        # Cross-tenant delete is a no-op for Tenant A's document.
+        await store.delete_by_document_id(tenant_b, doc_a_id)
+        assert len(await store.search("balance sheet", tenant_a, top_k=5)) > 0
 
-    async def test_hybrid_retriever_dense_sparse_fusion(
+        # Authorized delete removes Tenant A's vectors.
+        await store.delete_by_document_id(tenant_a, doc_a_id)
+        assert len(await store.search("balance sheet", tenant_a, top_k=5)) == 0
+
+    async def test_dense_retriever_returns_dense_only_mode(
         self,
         fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
     ) -> None:
-        """Authority 3: HybridRetriever dense Qdrant + sparse BM25 fusion."""
-        col_name = f"test_col_hr_{uuid.uuid4().hex[:8]}"
+        col_name = f"jakeai_docs_dr_{uuid.uuid4().hex[:8]}"
         store = QdrantVectorStore(
             collection_name=col_name,
             embedding_provider=fake_embedding_provider,
+            allow_memory_fallback=True,
         )
-        bm25 = BM25Retriever()
-        retriever = HybridRetriever(vector_store=store, bm25=bm25)
+        retriever = DenseRetriever(vector_store=store)
 
-        tenant_id = f"tenant-hr-{uuid.uuid4().hex[:8]}"
+        tenant_id = f"tenant-dr-{uuid.uuid4().hex[:8]}"
         chunks = [
             DocumentChunk(
-                chunk_id="chk-hr-1",
+                chunk_id="chk-dr-1",
                 content="Deep reinforcement learning accelerates algorithmic trading.",
                 tenant_id=tenant_id,
                 source="ai_trading.txt",
-                metadata={},
+                metadata={"document_id": "doc-1", "chunk_index": 0},
             ),
             DocumentChunk(
-                chunk_id="chk-hr-2",
-                content="Quantitative statistical arbitrage strategies require microsecond latency.",
+                chunk_id="chk-dr-2",
+                content="Quantitative statistical arbitrage strategies require low latency.",
                 tenant_id=tenant_id,
                 source="quant_strategies.txt",
-                metadata={},
+                metadata={"document_id": "doc-2", "chunk_index": 0},
             ),
         ]
-
-        # Index into both vector store and BM25
-        await store.upsert(chunks)
-        bm25.add_documents(chunks)
-
-        # Hybrid retrieval
+        await retriever.index_documents(chunks)
         result = await retriever.retrieve(
-            query="algorithmic trading and reinforcement learning",
+            query="algorithmic trading reinforcement learning",
             tenant_id=tenant_id,
             top_k=2,
         )
-        assert result is not None
-        assert len(result.chunks) > 0
+        assert len(result.chunks) == 2
         assert result.tenant_id == tenant_id
-        assert not result.degraded
-        assert result.retrieval_mode == "hybrid"
+        assert result.retrieval_mode == "dense_only"
+        assert result.degraded is False
 
 
 @pytest.mark.asyncio
 class TestQdrantMandatoryFailureCases:
-    """Mandatory failure cases: unavailable, timeout, mismatch, connection, partial, recovery."""
-
-    async def test_failure_case_1_unavailable(
+    async def test_failure_case_unavailable_strict_raises_503_error(
         self,
         fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
     ) -> None:
-        """Failure Case 1: Qdrant unreachable falls back to in-memory vector store."""
-        # Force unreachable URL
         store = QdrantVectorStore(
             url="http://127.0.0.1:59998",
             embedding_provider=fake_embedding_provider,
+            allow_memory_fallback=False,
         )
-        tenant_id = "tenant-unavail"
         chunk = DocumentChunk(
             chunk_id="c-unavail",
-            content="Fallback content safely stored in memory.",
-            tenant_id=tenant_id,
-            source="fallback.txt",
-            metadata={},
+            content="Strict mode refuses RAM mirroring.",
+            tenant_id="tenant-unavail",
+            source="strict.txt",
+            metadata={"document_id": "doc-strict", "chunk_index": 0},
         )
-
-        # Upsert and search must succeed via memory store without raising exception
-        await store.upsert([chunk])
-        results = await store.search(query="fallback content", tenant_id=tenant_id)
-        assert len(results) == 1
-        assert results[0].chunk_id == "c-unavail"
+        with pytest.raises(VectorStoreUnavailableError):
+            await store.upsert([chunk])
         assert store._is_qdrant_available is False
 
-    async def test_failure_case_2_timeout(
+    async def test_failure_case_timeout_with_test_double(
         self,
         fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
     ) -> None:
-        """Failure Case 2: Qdrant search timeout triggers in-memory fallback."""
-        store = QdrantVectorStore(embedding_provider=fake_embedding_provider)
+        store = QdrantVectorStore(
+            embedding_provider=fake_embedding_provider,
+            allow_memory_fallback=True,
+        )
         mock_client = AsyncMock()
         mock_client.query_points.side_effect = TimeoutError("Qdrant query timed out")
         mock_client.search.side_effect = TimeoutError("Qdrant query timed out")
@@ -209,26 +164,24 @@ class TestQdrantMandatoryFailureCases:
         tenant_id = "tenant-timeout"
         chunk = DocumentChunk(
             chunk_id="c-timeout",
-            content="Memory copy remains accessible despite remote timeout.",
+            content="Memory copy remains accessible for isolated test double.",
             tenant_id=tenant_id,
             source="timeout.txt",
-            metadata={},
+            metadata={"document_id": "doc-to", "chunk_index": 0},
         )
         store._memory_vectors[tenant_id] = {
             "c-timeout": (chunk, fake_embedding_provider.embed_text("test")),
         }
 
-        # Search handles timeout gracefully and returns in-memory vector hit
         results = await store.search(query="Memory copy", tenant_id=tenant_id)
         assert len(results) == 1
         assert results[0].chunk_id == "c-timeout"
         assert store._is_qdrant_available is False
 
-    async def test_failure_case_3_dimension_mismatch(
+    async def test_failure_case_dimension_mismatch(
         self,
         fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
     ) -> None:
-        """Failure Case 3: Incompatible collection dimension raises DimensionMismatchError."""
         dim = fake_embedding_provider.dimension
         mismatched_dim = dim + 100
         store = QdrantVectorStore(
@@ -238,7 +191,6 @@ class TestQdrantMandatoryFailureCases:
         mock_client = AsyncMock()
         mock_client.collection_exists.return_value = True
 
-        # Existing collection has mismatched dimension
         class MockColParams:
             vectors = type("V", (), {"size": mismatched_dim})()
 
@@ -251,89 +203,33 @@ class TestQdrantMandatoryFailureCases:
             with pytest.raises(DimensionMismatchError) as exc_info:
                 await store._get_client()
             assert f"dimension {mismatched_dim}" in str(exc_info.value)
-            assert "does not match" in str(exc_info.value)
 
-    async def test_failure_case_4_connection_failure(
+    async def test_failure_case_connection_failure_and_recovery(
         self,
         fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
     ) -> None:
-        """Failure Case 4: Socket disconnect during upsert retains in-memory copy."""
-        store = QdrantVectorStore(embedding_provider=fake_embedding_provider)
-        mock_client = AsyncMock()
-        mock_client.upsert.side_effect = ConnectionResetError(
-            "Connection severed by peer"
+        store = QdrantVectorStore(
+            embedding_provider=fake_embedding_provider,
+            allow_memory_fallback=False,
         )
+        mock_client = AsyncMock()
+        mock_client.upsert.side_effect = ConnectionResetError("Connection severed")
         store._client = mock_client
         store._is_qdrant_available = True
 
-        tenant_id = "tenant-conn-drop"
+        tenant_id = "tenant-recov-qdrant"
         chunk = DocumentChunk(
             chunk_id="c-conn-drop",
-            content="Retained in local memory despite network severed.",
+            content="Network drop test.",
             tenant_id=tenant_id,
             source="net_drop.txt",
-            metadata={},
+            metadata={"document_id": "doc-drop", "chunk_index": 0},
         )
-
-        # Upsert retains chunk in memory despite Qdrant socket reset
-        await store.upsert([chunk])
+        with pytest.raises(VectorStoreUnavailableError):
+            await store.upsert([chunk])
         assert store._is_qdrant_available is False
 
-        # Query finds the in-memory copy
-        results = await store.search(
-            query="Retained in local memory", tenant_id=tenant_id
-        )
-        assert len(results) == 1
-        assert results[0].chunk_id == "c-conn-drop"
-
-    async def test_failure_case_5_partial_failure_degraded_retrieval(
-        self,
-        fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
-    ) -> None:
-        """Failure Case 5: Dense vector store fails, BM25 succeeds -> degraded sparse mode."""
-        store = QdrantVectorStore(embedding_provider=fake_embedding_provider)
-        bm25 = BM25Retriever()
-        retriever = HybridRetriever(vector_store=store, bm25=bm25)
-
-        tenant_id = "tenant-partial-rag"
-        chunk = DocumentChunk(
-            chunk_id="chk-sparse-only",
-            content="Critical sparse keyword exact matching document.",
-            tenant_id=tenant_id,
-            source="sparse.txt",
-            metadata={},
-        )
-        bm25.add_documents([chunk])
-
-        # Dense store search raises an unexpected runtime exception
-        store.search = AsyncMock(
-            side_effect=RuntimeError("Dense vector index unavailable")
-        )
-
-        result = await retriever.retrieve(
-            query="Critical sparse keyword",
-            tenant_id=tenant_id,
-            top_k=2,
-        )
-        assert result is not None
-        assert result.degraded is True
-        assert result.retrieval_mode == "sparse_degraded"
-        assert len(result.chunks) > 0
-        assert result.chunks[0].chunk_id == "chk-sparse-only"
-
-    async def test_failure_case_6_recovery(
-        self,
-        fake_embedding_provider: TestOnlyFakeEmbeddingProvider,
-    ) -> None:
-        """Failure Case 6: Qdrant recovery re-enables live dense queries."""
-        store = QdrantVectorStore(embedding_provider=fake_embedding_provider)
-        tenant_id = "tenant-recov-qdrant"
-
-        # Initially degraded/offline
-        store._is_qdrant_available = False
-        assert store._is_qdrant_available is False
-
-        # Simulated service recovery
+        # Recovery re-enables live dense queries.
         mock_recovered_client = AsyncMock()
         mock_recovered_client.collection_exists.return_value = True
 
@@ -350,6 +246,8 @@ class TestQdrantMandatoryFailureCases:
                 "chunk_id": "chk-recov-1",
                 "content": "Live Qdrant vector hit recovered successfully.",
                 "tenant_id": tenant_id,
+                "document_id": "doc-recov",
+                "chunk_index": 0,
                 "source": "live_qdrant.txt",
                 "metadata": {},
             },
@@ -357,8 +255,6 @@ class TestQdrantMandatoryFailureCases:
         mock_recovered_client.query_points.return_value = SimpleNamespace(
             points=[mock_hit]
         )
-        mock_recovered_client.search.return_value = [mock_hit]
-
         store._client = mock_recovered_client
         store._is_qdrant_available = True
 
@@ -368,4 +264,3 @@ class TestQdrantMandatoryFailureCases:
         assert len(results) == 1
         assert results[0].chunk_id == "chk-recov-1"
         assert results[0].score == 0.96
-        assert store._is_qdrant_available is True

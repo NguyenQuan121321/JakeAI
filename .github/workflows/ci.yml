@@ -64,7 +64,6 @@ jobs:
 
       - name: Install Python Dependencies
         run: |
-          python backend/vendor/verify_fastembed.py
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt pyyaml
 
@@ -84,6 +83,8 @@ jobs:
     name: Backend Unit, Contract & Security
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      EMBEDDING_PROVIDER: test_fake
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -99,12 +100,8 @@ jobs:
 
       - name: Install Python Dependencies
         run: |
-          python backend/vendor/verify_fastembed.py
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
-
-      - name: Verify Installed FastEmbed Provenance & Advisories
-        run: python backend/vendor/verify_fastembed.py --check-installed
 
       - name: Bandit SAST Scan
         run: |
@@ -114,10 +111,7 @@ jobs:
       - name: Pip-Audit Dependency Vulnerability Scan
         run: |
           cd backend
-          # Pillow==13.0.0 is the latest PyPI release; CVE-2026-137940 (MODERATE local
-          # ImageMath divide-by--1) has no upstream fix yet and is unused by JakeAI.
-          # Pillow and vendored fastembed are removed in Phase J4.
-          pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
+          pip-audit -r requirements.txt
 
       - name: Run Unit, Security & Contract Tests with Coverage
         run: |
@@ -175,6 +169,7 @@ jobs:
       QDRANT_URL: http://localhost:6333
       QDRANT_HOST: localhost
       QDRANT_PORT: "6333"
+      EMBEDDING_PROVIDER: test_fake
 
     steps:
       - name: Checkout Source Code
@@ -191,7 +186,6 @@ jobs:
 
       - name: Install Python Dependencies
         run: |
-          python backend/vendor/verify_fastembed.py
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
@@ -317,6 +311,10 @@ jobs:
           tags: jakeai-backend:ci
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
+
+      - name: Verify Backend Image Excludes FastEmbed and ONNX
+        run: |
+          docker run --rm jakeai-backend:ci python -c "import importlib.util; assert importlib.util.find_spec('fastembed') is None; assert importlib.util.find_spec('onnxruntime') is None; print('OK: fastembed and onnxruntime absent')"
 
       - name: Build Console Image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7

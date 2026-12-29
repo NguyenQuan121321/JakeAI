@@ -26,16 +26,12 @@ updates:
       pydantic:
         patterns:
           - "pydantic*"
-      ai-orchestration:
-        patterns:
-          - "langchain*"
-          - "langgraph*"
       storage-and-vector:
         patterns:
           - "redis*"
           - "qdrant-client*"
-          - "fastembed*"
           - "pypdf*"
+          - "python-multipart*"
       security-and-auth:
         patterns:
           - "pyjwt*"

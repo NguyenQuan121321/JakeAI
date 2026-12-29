@@ -35,7 +35,7 @@ client = TestClient(app)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent.parent / "openapi.json"
 
 # Exact set of 7 endpoints that are explicitly public or operator-secret protected.
-# All other 37 endpoints MUST require FinnApiGoAuth Bearer JWT security.
+# All other 38 endpoints MUST require FinnApiGoAuth Bearer JWT security.
 PUBLIC_OR_PERIMETER_OPERATIONS: set[tuple[str, str]] = {
     ("GET", "/health"),
     ("GET", "/health/live"),
@@ -81,8 +81,8 @@ def test_openapi_schema_metadata(runtime_openapi: dict[str, Any]) -> None:
     assert runtime_openapi["info"]["title"] == "JakeAI Platform"
     assert runtime_openapi["info"]["version"] == "0.1.0"
     assert "paths" in runtime_openapi
-    assert len(runtime_openapi["paths"]) == 40, (
-        f"Expected exactly 40 unique paths, found {len(runtime_openapi['paths'])}"
+    assert len(runtime_openapi["paths"]) == 41, (
+        f"Expected exactly 41 unique paths, found {len(runtime_openapi['paths'])}"
     )
 
 
@@ -161,11 +161,11 @@ ALL_OPERATIONS: list[tuple[str, str, dict[str, Any]]] = _extract_all_operations(
 )
 
 
-def test_exact_44_public_operations_accounted(runtime_openapi: dict[str, Any]) -> None:
-    """Ensure exactly 44 distinct HTTP operations are registered and exposed."""
+def test_exact_45_public_operations_accounted(runtime_openapi: dict[str, Any]) -> None:
+    """Ensure exactly 45 distinct HTTP operations are registered and exposed."""
     ops = _extract_all_operations(runtime_openapi)
-    assert len(ops) == 44, (
-        f"Expected exactly 44 endpoint operations, found {len(ops)}: {[(m, p) for m, p, _ in ops]}"
+    assert len(ops) == 45, (
+        f"Expected exactly 45 endpoint operations, found {len(ops)}: {[(m, p) for m, p, _ in ops]}"
     )
 
 
@@ -516,23 +516,22 @@ def test_chat_sse_contract(runtime_openapi: dict[str, Any]) -> None:
 
 
 def test_rag_ingest_contract(runtime_openapi: dict[str, Any]) -> None:
-    """Verify document ingestion contract for /api/v1/rag/ingest."""
-    rag_path = runtime_openapi["paths"]["/api/v1/rag/ingest"]["post"]
+    """Verify document ingestion, list, and delete contracts for /api/v1/rag/*."""
+    paths = runtime_openapi["paths"]
+    rag_path = paths["/api/v1/rag/ingest"]["post"]
 
-    # Ingestion supports both 201 Created (sync) and 202 Accepted (async queue)
     responses = rag_path.get("responses", {})
     assert "201" in responses, "Status 201 sync response missing for /api/v1/rag/ingest"
-    assert "202" in responses, (
-        "Status 202 async response missing for /api/v1/rag/ingest"
+    assert "202" not in responses, (
+        "Deprecated status 202 async response must be removed from /api/v1/rag/ingest"
     )
 
-    ref = (
-        rag_path.get("requestBody", {})
-        .get("content", {})
-        .get("application/json", {})
-        .get("schema", {})
-        .get("$ref")
-    )
+    body_content = rag_path.get("requestBody", {}).get("content", {})
+    assert "application/json" in body_content
+    assert "multipart/form-data" in body_content
+
+    ref = body_content["application/json"].get("schema", {}).get("$ref")
+    assert ref is not None
     schema_name = ref.split("/")[-1]
     schemas = runtime_openapi.get("components", {}).get("schemas", {})
     ingest_schema = schemas.get(schema_name, {})
@@ -544,6 +543,12 @@ def test_rag_ingest_contract(runtime_openapi: dict[str, Any]) -> None:
     assert "text" in properties, (
         "Property 'text' alias missing in DocumentIngestRequest"
     )
+
+    assert "/api/v1/rag/documents" in paths
+    assert "get" in paths["/api/v1/rag/documents"]
+    assert "/api/v1/rag/documents/{doc_id}" in paths
+    assert "delete" in paths["/api/v1/rag/documents/{doc_id}"]
+    assert "/api/v1/rag/tasks/{task_id}" not in paths
 
 
 def test_metrics_snapshot_contract(runtime_openapi: dict[str, Any]) -> None:

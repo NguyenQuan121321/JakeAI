@@ -258,10 +258,10 @@ async def _handle_rag_search(
     args: RagSearchArgs,
     exec_ctx: ToolExecutionContext,
 ) -> ToolResult:
-    from app.rag.retriever import get_hybrid_retriever
+    from app.rag.retriever import get_dense_retriever
 
     tenant_id = exec_ctx.tenant_context.tenant_id
-    retriever = get_hybrid_retriever()
+    retriever = get_dense_retriever()
     result = await retriever.retrieve(
         query=args.query,
         tenant_id=tenant_id,

@@ -107,6 +107,18 @@ async def check_readiness() -> HealthResponse:
     except Exception:
         components["redis"] = "degraded_fallback_active"
 
+    # Check Qdrant vector store connectivity
+    try:
+        from app.rag.retriever import default_dense_retriever
+
+        components["qdrant"] = (
+            "connected"
+            if await default_dense_retriever.vector_store.check_health()
+            else "unavailable"
+        )
+    except Exception:
+        components["qdrant"] = "unavailable"
+
     return HealthResponse(
         status="healthy",
         version=settings.VERSION,

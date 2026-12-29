@@ -75,9 +75,13 @@ class TestDependencyCategories:
                 and len(meta["critical_test_paths"]) > 0
             )
 
-    def test_requirements_preserve_local_distribution_identity(self) -> None:
+    def test_requirements_exclude_onnx_fastembed_and_pillow(self) -> None:
         reqs = parse_requirements_file(BACKEND_DIR / "requirements.txt")
-        assert reqs["fastembed"] == "0.8.0+jakeai.1"
+        assert "fastembed" not in reqs
+        assert "onnxruntime" not in reqs
+        assert "pillow" not in reqs
+        assert "python-multipart" in reqs
+        assert Version(reqs["python-multipart"]) >= Version("0.0.37")
 
     def test_starlette_transitive_classification(self) -> None:
         """Verify starlette is classified under STARLETTE category and marked as transitive."""

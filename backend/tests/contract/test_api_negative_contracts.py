@@ -301,16 +301,21 @@ async def test_negative_404_not_found_nonexistent_agent_run(
 
 
 @pytest.mark.asyncio
-async def test_negative_404_not_found_nonexistent_rag_task(
+async def test_negative_404_not_found_nonexistent_rag_document(
     async_client: AsyncClient,
 ) -> None:
-    """GET /api/v1/rag/tasks/{task_id} returns 404 for unknown ingestion task."""
+    """DELETE /api/v1/rag/documents/{doc_id} returns 404 for unknown document and removed /rag/tasks returns 404."""
     headers = auth_headers()
-    response = await async_client.get(
-        "/api/v1/rag/tasks/task_rag_nonexistent_9999", headers=headers
+    response = await async_client.delete(
+        f"/api/v1/rag/documents/{uuid.uuid4()}", headers=headers
     )
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
+
+    removed = await async_client.get(
+        "/api/v1/rag/tasks/task_rag_nonexistent_9999", headers=headers
+    )
+    assert removed.status_code == 404
 
 
 @pytest.mark.asyncio

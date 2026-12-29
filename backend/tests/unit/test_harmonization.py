@@ -11,13 +11,13 @@ import pytest
 from app.core.config import get_settings
 from app.core.llm_provider import call_upstream_llm
 from app.optimizer.semantic_cache import get_semantic_cache_manager
-from app.rag.retriever import default_hybrid_retriever, get_hybrid_retriever
+from app.rag.retriever import default_dense_retriever, get_dense_retriever
 from app.services.ai_gateway import GatewayChatRequest, get_gateway_proxy
 
 
 def test_singleton_harmonization() -> None:
     """Verify that all components share identical singleton instances."""
-    assert get_hybrid_retriever() is default_hybrid_retriever
+    assert get_dense_retriever() is default_dense_retriever
     cache_mgr = get_semantic_cache_manager()
     proxy = get_gateway_proxy()
     assert proxy.cache_mgr is cache_mgr

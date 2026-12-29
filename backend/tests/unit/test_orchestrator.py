@@ -423,7 +423,7 @@ async def test_rag_search_and_verifier_enforce_tenant_isolation_and_real_citatio
             )
 
     monkeypatch.setattr(
-        "app.rag.retriever.get_hybrid_retriever", lambda: FakeRetriever()
+        "app.rag.retriever.get_dense_retriever", lambda: FakeRetriever()
     )
 
     exec_ctx = ToolExecutionContext(

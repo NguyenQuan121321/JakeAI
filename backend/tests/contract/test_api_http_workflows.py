@@ -155,23 +155,19 @@ async def test_workflow_2_rag_ingest_query_and_grounded_generation(
     assert len(sync_data["chunk_ids"]) > 0
     assert sync_data["tenant_id"] == tenant_id
 
-    # Step 2: Asynchronous Document Ingestion via POST /api/v1/rag/ingest?async_mode=true
-    r_async = await async_client.post(
-        "/api/v1/rag/ingest?async_mode=true",
-        headers=headers,
-        json={
-            "content": "Addendum: Project Orion phase 2 commences in Q1 2027.",
-            "filename": "orion_addendum.txt",
-        },
-    )
-    assert r_async.status_code == 503
-    assert "task_id" not in r_async.json()
+    # Step 2: List documents via GET /api/v1/rag/documents
+    r_list = await async_client.get("/api/v1/rag/documents", headers=headers)
+    assert r_list.status_code == 200
+    docs = r_list.json()["documents"]
+    assert any(d["id"] == sync_data["id"] for d in docs)
+
+    # Deprecated /rag/tasks endpoint is removed
     r_task_status = await async_client.get(
         "/api/v1/rag/tasks/unissued-task", headers=headers
     )
     assert r_task_status.status_code == 404
 
-    # Step 4: Hybrid Query via POST /api/v1/rag/query
+    # Step 3: Dense Query via POST /api/v1/rag/query
     r_query = await async_client.post(
         "/api/v1/rag/query",
         headers=headers,

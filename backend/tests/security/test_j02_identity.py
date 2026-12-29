@@ -362,6 +362,7 @@ async def test_every_actual_protected_route_denies_empty_grants(policy):
                     .replace(
                         "{conversation_id}", "00000000-0000-0000-0000-000000000003"
                     )
+                    .replace("{doc_id}", "00000000-0000-0000-0000-000000000004")
                     .replace("{provider}", "openai")
                 )
                 for role in ("member", "operator", "admin", "tenant_admin", "approver"):
@@ -375,7 +376,7 @@ async def test_every_actual_protected_route_denies_empty_grants(policy):
                         role,
                         response.status_code,
                     )
-    assert total >= 35
+    assert total >= 38
     await adapter.close()
 
 
@@ -421,6 +422,7 @@ async def test_every_protected_route_fails_before_effect_on_authority_loss(
                         .replace(
                             "{conversation_id}", "00000000-0000-0000-0000-000000000003"
                         )
+                        .replace("{doc_id}", "00000000-0000-0000-0000-000000000004")
                         .replace("{provider}", "openai")
                     )
                     result = await client.request(
@@ -428,7 +430,7 @@ async def test_every_protected_route_fails_before_effect_on_authority_loss(
                     )
                     assert result.status_code == expected, (method, path, fault, tenant)
                     checked += 1
-        assert checked == 37
+        assert checked == 38
     finally:
         await adapter.close()
 

@@ -1,5 +1,5 @@
 """Unit tests covering Anthropic tool streaming, all 5 SQL repositories,
-orchestrator edge paths, llm_provider streaming, code optimizer, and RAG task queue.
+orchestrator edge paths, llm_provider streaming, and code optimizer.
 """
 
 from __future__ import annotations
@@ -50,13 +50,6 @@ from app.providers.errors import (
     ProviderError,
     ProviderTimeoutError,
     ProviderUnavailableError,
-)
-from app.rag.ingestion import DocumentIngestRequest, DocumentIngestResponse
-from app.rag.tasks import (
-    IngestionTaskManager,
-    IngestionTaskStatus,
-    get_task_manager,
-    reset_task_manager,
 )
 
 # ---------------------------------------------------------------------------
@@ -644,7 +637,7 @@ async def test_call_upstream_llm_stream_chunks_forwards_chunks() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5. Pure-Python AST Skeletonizer, Code Context Compressor & RAG Task Queue
+# 5. Pure-Python AST Skeletonizer & Code Context Compressor
 # ---------------------------------------------------------------------------
 
 
@@ -688,43 +681,3 @@ def test_ast_skeletonizer_and_code_context_compressor() -> None:
     diff = f"diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1,15 +1,15 @@\n{unchanged}\n+new line\n"
     pruned = comp.compress_code_context(diff, is_coding_workload=True)
     assert pruned.diff_lines_pruned > 0
-
-
-@pytest.mark.asyncio
-async def test_rag_ingestion_task_manager_memory_lifecycle() -> None:
-    reset_task_manager()
-    mgr = get_task_manager()
-    assert isinstance(mgr, IngestionTaskManager)
-    mgr._redis_available = False
-    mgr._redis_retry_after = float("inf")
-    await mgr.clear()
-    try:
-        req = DocumentIngestRequest(content="Hello world", source="doc.txt")
-        enq = await mgr.enqueue(req, tenant_id="tenant-q")
-        assert enq.status == IngestionTaskStatus.QUEUED
-        assert await mgr.get_task(enq.task_id, tenant_id="other-tenant") is None
-
-        claimed = await mgr.claim_next_task()
-        assert claimed is not None and claimed.status == IngestionTaskStatus.PROCESSING
-
-        await mgr.complete_task(
-            enq.task_id,
-            DocumentIngestResponse(
-                document_id="doc-1",
-                indexed_chunks=1,
-                chunk_ids=["c1"],
-                source="doc.txt",
-                tenant_id="tenant-q",
-            ),
-        )
-        done = await mgr.get_task(enq.task_id, tenant_id="tenant-q")
-        assert done is not None and done.status == IngestionTaskStatus.COMPLETED
-
-        await mgr.fail_task(enq.task_id, "simulated error")
-        failed = await mgr.get_task(enq.task_id, tenant_id="tenant-q")
-        assert failed is not None and failed.status == IngestionTaskStatus.FAILED
-        assert failed.error == "simulated error"
-        assert await mgr.claim_next_task() is None
-    finally:
-        await mgr.clear()
-        reset_task_manager()

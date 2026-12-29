@@ -39,36 +39,6 @@ services:
     networks:
       - jakeai-network
 
-  jakeai-worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: jakeai-worker
-    command: python -m app.worker
-    environment:
-      - ENVIRONMENT=development
-      - DEBUG=true
-      - PROJECT_NAME=JakeAI-Worker
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}
-      - INTERNAL_GATEWAY_SECRET=${INTERNAL_GATEWAY_SECRET:-}
-      - BYOK_MASTER_KEY=${BYOK_MASTER_KEY:-}
-      - BYOK_MASTER_KEY_ID=${BYOK_MASTER_KEY_ID:-}
-      - BYOK_STORAGE_BACKEND=redis
-      - REDIS_URL=redis://redis:6379/0
-      - QDRANT_URL=http://qdrant:6333
-    depends_on:
-      redis:
-        condition: service_healthy
-      qdrant:
-        condition: service_started
-    deploy:
-      resources:
-        limits:
-          memory: 768M
-    restart: unless-stopped
-    networks:
-      - jakeai-network
-
   redis:
     image: redis:7-alpine
     container_name: jakeai-redis

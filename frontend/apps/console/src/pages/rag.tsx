@@ -106,7 +106,15 @@ export default function RagPage() {
         chunk_overlap: 50,
       },
       result: {
-        status: "success",
+        id: "seed-doc-01",
+        filename: "architecture-adr.pdf",
+        content_type: "application/pdf",
+        byte_size: 1024,
+        chunk_count: 4,
+        embedding_model: "text-embedding-004",
+        embedding_dim: 768,
+        qdrant_collection: "jakeai_docs_gemini_768",
+        status: "ready",
         indexed_chunks: 4,
         chunk_ids: ["adr-0-123", "adr-1-456"],
         source: "architecture-adr.pdf",
@@ -124,7 +132,7 @@ export default function RagPage() {
   const handleSuccessSync = (res: DocumentIngestResponse, req: DocumentIngestRequest) => {
     const newDoc: DocumentItem = {
       id: `doc-${Date.now()}`,
-      source: res.source,
+      source: res.source || req.source || "document.txt",
       indexedChunks: res.indexed_chunks,
       chunkIds: res.chunk_ids || [],
       tenantId: res.tenant_id,
@@ -140,7 +148,7 @@ export default function RagPage() {
   const handleSuccessAsync = (res: IngestionTaskResponse, req: DocumentIngestRequest) => {
     const newJob: IngestionJobRecord = {
       taskId: res.task_id,
-      source: res.source,
+      source: res.source || req.source || "document.txt",
       createdAt: "Just now",
       status: "queued",
       request: req,
@@ -167,13 +175,13 @@ export default function RagPage() {
     if (taskState.status === "completed" && taskState.result) {
       const newDoc: DocumentItem = {
         id: `doc-${taskState.task_id}`,
-        source: taskState.source,
+        source: taskState.source || taskState.result.source || "document.txt",
         indexedChunks: taskState.result.indexed_chunks,
         chunkIds: taskState.result.chunk_ids || [],
         tenantId: taskState.tenant_id,
         createdAt: new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC",
         status: "indexed",
-        contentSnippet: taskState.content.slice(0, 140) + "...",
+        contentSnippet: (taskState.content || "").slice(0, 140) + "...",
       };
       setDocuments((prev) => {
         if (prev.some((d) => d.source === newDoc.source)) return prev;
@@ -192,7 +200,7 @@ export default function RagPage() {
       if ("task_id" in res && res.task_id) {
         const retriedJob: IngestionJobRecord = {
           taskId: res.task_id,
-          source: res.source,
+          source: res.source || job.request.source || "document.txt",
           createdAt: "Just now (Retry)",
           status: "queued",
           request: job.request,

@@ -32,6 +32,8 @@ dependencies = [
     "alembic>=1.14",
     "httpx>=0.28.1",
     "tiktoken>=0.8.0",
+    "pypdf>=7.0.0",
+    "python-multipart>=0.0.37",
 ]
 
 [project.optional-dependencies]
