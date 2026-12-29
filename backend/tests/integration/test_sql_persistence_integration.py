@@ -30,7 +30,7 @@ from app.finops.budget import FinOpsBudgetManager
 from app.finops.ledger import FinOpsLedger
 from app.finops.models import FinOpsRecord
 from app.main import app
-from tests.fixtures.auth import FULL_TEST_PERMISSIONS, create_test_jwt
+from tests.fixtures.auth import FULL_TEST_PERMISSIONS, create_test_jwt, subject_id
 
 pytestmark = pytest.mark.integration
 
@@ -273,11 +273,12 @@ async def test_j3_agent_runs_and_conversations_restart_and_owner_isolation() -> 
     conv_id = uuid.uuid4()
     task_id = uuid.uuid4()
 
+    owner_id = subject_id("owner-1")
     async with get_db_session() as session:
         conv_repo = ConversationRepository(session)
         await conv_repo.create_conversation(
             tenant_a,
-            user_id="owner-1",
+            user_id=owner_id,
             title="Private Thread",
             model="gemini-1.5-flash",
             conversation_id=conv_id,
@@ -292,7 +293,7 @@ async def test_j3_agent_runs_and_conversations_restart_and_owner_isolation() -> 
         run = await run_repo.create_run(
             tenant_a,
             task_id=task_id,
-            owner_user_id="owner-1",
+            owner_user_id=owner_id,
             title="Private Run",
             prompt="check isolation",
             model="gemini-1.5-flash",
