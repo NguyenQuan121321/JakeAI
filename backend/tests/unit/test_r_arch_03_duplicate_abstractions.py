@@ -28,7 +28,6 @@ _REDIS_HELPER_MODULES = (
     "core/rate_limiter.py",
     "finops/budget.py",
     "optimizer/semantic_cache.py",
-    "rag/tasks.py",
     "services/ai_gateway.py",
 )
 

@@ -25,6 +25,7 @@ def provisioned():
         "BYOK_MASTER_KEY_ID": "synthetic-current",
         "BYOK_STORAGE_BACKEND": "sql",
         "DATABASE_URL": "postgresql+asyncpg://synthetic:synthetic@db.example:5432/jakeai",
+        "EMBEDDING_PROVIDER": "gemini",
         "BYOK_PREVIOUS_KEYS": {},
         "BYOK_RETIRED_KEY_IDS": [],
         "BYOK_RETIRED_KEY_HASHES": [],

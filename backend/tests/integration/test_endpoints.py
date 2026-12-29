@@ -513,7 +513,7 @@ async def test_rag_ingest_endpoint(
 
     assert auth_resp.status_code == status.HTTP_201_CREATED
     data = auth_resp.json()
-    assert data["status"] == "success"
+    assert data["status"] == "ready"
     assert data["indexed_chunks"] >= 1
     assert data["tenant_id"] == "tenant-rag-endpoint"
     assert data["source"] == "Cloud Services Q3 2026"

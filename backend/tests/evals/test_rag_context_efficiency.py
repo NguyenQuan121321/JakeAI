@@ -218,7 +218,7 @@ async def test_rag_pipeline_10_step_lifecycle_efficiency() -> None:
         tenant_id="tenant-lifecycle-test",
     )
 
-    assert ingest_res.status == "success"
+    assert ingest_res.status == "ready"
     assert ingest_res.indexed_chunks >= 2
 
     # Query pipeline with context selection
